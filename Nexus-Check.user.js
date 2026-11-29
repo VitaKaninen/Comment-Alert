@@ -282,8 +282,23 @@
             return { rows: d.rows.length, limits: d.rows.reduce((n, r) => n + r.ev.length, 0) };
         }
         const clear = () => write(blank());
+        // Only the last n reads kept; the per-host summary recounted from them (each host's last read time kept).
+        function keep(n) {
+            const d = read();
+            d.rows = n > 0 ? d.rows.slice(-n) : [];
+            const hosts = {};
+            for (const r of d.rows) {
+                const hs = hosts[r.h] || (hosts[r.h] = { reads: 0, reqs: 0, limits: 0, first: r.t, last: (d.hosts[r.h] || {}).last || 0 });
+                hs.reads++;
+                hs.reqs += r.n;
+                hs.limits += r.ev.length;
+                if (r.t < hs.first) hs.first = r.t;
+            }
+            d.hosts = hosts;
+            write(d);
+        }
 
-        return { init, enable, enabled, start, cutOpen, note, text, count, stats, clear,
+        return { init, enable, enabled, start, cutOpen, note, text, count, stats, clear, keep,
             retryAfterOf, retryAfterSecs };
     })();
     // ==== us-log end ====
