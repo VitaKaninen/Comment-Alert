@@ -54,6 +54,10 @@ while the page was challenged. So passing a check does not guarantee background 
 **loaded tab's live DOM** too. Unknown for LibreWolf + `GM_xmlhttpRequest`.
 Sample with bugs (not adult): skyrimspecialedition/mods/51614. Avoid adult mods (login).
 
+**No email alerts on Nexus (checked 2026-12-05, logged in):** `/settings/notifications` → "My Mods" has New comments,
+New bug reports, New bug report replies (all on), but these are on-site bell notifications only; `/settings/emails` has
+just "Receive promotional emails". Untested idea: the bell's own feed might replace crawling the mod tabs.
+
 **Violentmonkey:** no documented toolbar badge API. `GM_openInTab` handle has `onclose`/`closed`, `onclose` is lost if the
 opening page goes away. `@connect` is not in its docs.
 
