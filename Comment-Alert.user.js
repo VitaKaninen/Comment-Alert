@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name        Nexus Check
+// @name        Comment Alert
 // @namespace   https://github.com/VitaKaninen
-// @version     0.5.0
+// @version     0.6.0
 // @author      VitaKaninen
 // @description Once a day, checks your Nexus mods and Steam Workshop items for new comments and bug reports and alerts you.
 // @match       *://steamcommunity.com/*
@@ -19,8 +19,8 @@
 // @connect     nexusmods.com
 // @connect     www.nexusmods.com
 // @connect     steamcommunity.com
-// @updateURL   https://raw.githubusercontent.com/VitaKaninen/Nexus-Check/main/Nexus-Check.user.js
-// @downloadURL https://raw.githubusercontent.com/VitaKaninen/Nexus-Check/main/Nexus-Check.user.js
+// @updateURL   https://raw.githubusercontent.com/VitaKaninen/Comment-Alert/main/Comment-Alert.user.js
+// @downloadURL https://raw.githubusercontent.com/VitaKaninen/Comment-Alert/main/Comment-Alert.user.js
 // ==/UserScript==
 
 (function () {
@@ -973,7 +973,7 @@
         box.style.cssText += 'width:100%;';
         const list = urls().slice();
         const save = () => put(K.urls, list.slice());
-        box.appendChild(el('b', 'color:#89b4fa;font-size:15px;', 'Mod comment check – mods to watch'));
+        box.appendChild(el('b', 'color:#89b4fa;font-size:15px;', 'Comment Alert – mods to watch'));
         box.appendChild(el('div', 'color:#a6adc8;', 'Nexus mod pages (Posts and Bugs are checked) and Steam Workshop items (comments). Checked once a day from Steam or Nexus pages.'));
 
         const addRow = el('div', 'display:flex;gap:6px;');
@@ -1065,7 +1065,7 @@
     }
 
     function resetState() {
-        if (!confirm('Mod comment check: forget all seen comments and alerts? The mod list is kept. The next check takes every existing comment as seen.')) return;
+        if (!confirm('Comment Alert: forget all seen comments and alerts? The mod list is kept. The next check takes every existing comment as seen.')) return;
         put(K.gen, get(K.gen, 0) + 1);
         for (const k of ['seen', 'deep', 'alerts', 'lastOk', 'lastTry', 'failUntil', 'lock', 'run', 'cf', 'names', 'report']) del(K[k]);
         render();

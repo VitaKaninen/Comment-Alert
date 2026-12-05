@@ -239,7 +239,7 @@ const T = {
 };
 
 (async () => {
-    src = await (await fetch('../Nexus-Check.user.js', { cache: 'no-store' })).text();
+    src = await (await fetch('../Comment-Alert.user.js', { cache: 'no-store' })).text();
     const out = [];
     let bad = 0;
     for (const [name, f] of Object.entries(T)) {

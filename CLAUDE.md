@@ -1,4 +1,4 @@
-# Nexus-Check
+# Comment-Alert
 
 Userscript (LibreWolf + Violentmonkey): daily check of VitaKaninen's Nexus mods (Posts, Bugs) and Steam Workshop
 items (comments). Runs only on steamcommunity.com (user visits it daily) and nexusmods.com (Cloudflare fallback and
@@ -20,7 +20,8 @@ Tests: serve this folder (`.claude/launch.json` "tests"), open `/tests/run.html`
   GM_notification was removed: it never displays for the user. Problems go to `⚠ Show last report` only.
 - A tab never read before (no `nc_seen` entry) takes its existing items as seen, without alerts (no flood on add).
 - Steam targets are read before Nexus, so a Cloudflare block cannot hold them up.
-- Script `@name` stays "Nexus Check": renaming may make Violentmonkey treat the update as a new script (unverified).
+- Renamed in v0.6.0 (repo, file, `@name` "Nexus Check" → "Comment Alert"): the old install's update URL is dead, so the
+  user reinstalls from the new raw URL and removes the old script. Storage keys keep their `nc_` prefix.
 - `MAX_OPENS` stops a pass-but-still-blocked loop of challenge tabs.
 - Never fetch from a challenge page to get around it; the user completes the check, then the live DOM is read.
 
