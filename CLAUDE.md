@@ -3,7 +3,8 @@
 Userscript (LibreWolf + Violentmonkey): daily check of VitaKaninen's Nexus mods (Posts, Bugs) and Steam Workshop
 items (comments). Runs only on steamcommunity.com (user visits it daily) and nexusmods.com (Cloudflare fallback and
 live reads). Mods to check = URL list in Settings (`nc_urls`; defaults are the user's 13 mods as of 2026-12-05).
-Still open: whether GM_xmlhttpRequest passes Cloudflare in LibreWolf (ask for `Show last report`).
+LibreWolf report 2026-12-05 (v0.6.0): Steam background requests all 200; Nexus background request got a 403 Cloudflare
+challenge, the challenge tab opened, and the live-page read finished the check. Expect that tab daily.
 
 Tests: serve this folder (`.claude/launch.json` "tests"), open `/tests/run.html`, expect `DONE 0 failed`.
 `us-log` is synced from HoverZoom: never edit it here.
