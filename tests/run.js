@@ -16,6 +16,8 @@ const R = 'https://steamcommunity.com/comment/PublishedFile_Public/render/7656/5
 const sPage = '<title>Steam Workshop::Mine</title><body><div class="workshopItemTitle">Mine</div><div class="commentthread_area" id="commentthread_PublishedFile_Public_7656_55_area"></div>';
 const sc = (id, who, text, own) => `<div class="commentthread_comment" id="comment_${id}"><a class="commentthread_author_link" href="https://steamcommunity.com/profiles/${own ? 7656 : 1}"><bdi>${who}</bdi></a>${own === 'badge' ? '<span class="commentthread_workshop_authorbadge"> [author]</span>' : ''}<div class="commentthread_comment_text">${text}</div></div>`;
 const sj = (list, total) => JSON.stringify({ success: true, total_count: total, comments_html: list.join('') });
+const MINE = (items) => `<body><div class="workshopBrowsePagingInfo">Showing 1-${items.length} of ${items.length} entries</div><div class="workshopBrowseItems">${items.map(([id, t]) => `<div class="workshopItem"><a href="https://steamcommunity.com/sharedfiles/filedetails/?id=${id}&searchtext="><div class="workshopItemTitle">${t}</div></a></div>`).join('')}</div>`;
+const API = (mods) => JSON.stringify({ data: { mods: { totalCount: mods.length, nodes: mods.map(([id, name]) => ({ modId: id, name, status: 'published', game: { domainName: 'vein' } })) } } });
 
 let src;
 // One simulated page load sharing `w` (store, pages) with earlier ones.
@@ -32,7 +34,9 @@ async function load(w, url = 'https://steamcommunity.com/', html = '<body>', wai
         GM_openInTab: (u, o) => { const t = {}; (o.active ? w.tabs : w.bg).push({ u, t }); return t; },
         GM_xmlhttpRequest: (o) => {
             w.reqs.push(o.url);
-            const r = typeof w.pages === 'function' ? w.pages(o.url, o) : w.pages[o.url];
+            const r = o.url.includes('/my/myworkshopfiles/') ? (w.mine === undefined ? MINE([]) : w.mine)
+                : o.url.includes('api.nexusmods') ? (w.api === undefined ? API([]) : w.api)
+                : typeof w.pages === 'function' ? w.pages(o.url, o) : w.pages[o.url];
             setTimeout(() => r === undefined ? o.onerror() : o.onload({ status: r === CH ? 403 : 200, responseText: r, responseHeaders: '' }), 1);
         },
         GM_info: { script: { version: 'test' } }, location: new URL(url), document: doc, confirm: () => true,
@@ -192,7 +196,7 @@ const T = {
         let list = [sc(1, 'Ann', 'hi')];
         const w = world((u, o) => u === S ? sPage : u === R ? sj(list, list.length) : u === P ? posts(two, 2) : undefined, [P, S]);
         await load(w);
-        ok(w.reqs.indexOf(S) === 0 && w.reqs.indexOf(R) === 1 && w.reqs.indexOf(P) > 1, w.reqs);
+        ok(w.reqs.indexOf(R) === w.reqs.indexOf(S) + 1 && w.reqs.indexOf(P) > w.reqs.indexOf(R), w.reqs);
         ok(alerts(w).length === 2 && !alerts(w).some(a => a.tab === 'Comments'), alerts(w));
         ok(val(w, 'nc_names')['steam/55'] === 'Mine', w.store);
         list = [sc(4, 'Me', 'reply', 'badge'), sc(3, 'Me2', 'reply', true), sc(2, 'Bob', 'Crash<br>on load')].concat(list);
@@ -218,6 +222,33 @@ const T = {
         const w = world({ [S]: '<title>Steam Workshop</title><body>gone' }, [S, 'https://example.com/x']);
         await load(w);
         ok(/comment thread not found/.test(problem(w)) && /Not a mod page/.test(problem(w)) && !val(w, 'nc_lastOk'), val(w, 'nc_report'));
+    },
+    async 'discovery: old mods added silently, a new one alerts, a removed one stays removed'(ok) {
+        const page = (id) => `<title>Steam Workshop::N${id}</title><body><div class="commentthread_area" id="commentthread_PublishedFile_Public_7656_${id}_area"></div>`;
+        const w = world((u) => {
+            const s = /filedetails\/\?id=(\d+)$/.exec(u), r = /render\/7656\/(\d+)\/$/.exec(u);
+            return s ? page(s[1]) : r ? sj([sc(r[1] + '1', 'Ann', 'hi ' + r[1])], 1) : u === P ? posts(two, 2) : u === B ? bugs('', 0) : undefined;
+        });
+        w.mine = MINE([[55, 'Old one']]);
+        w.api = API([[207, 'SSM']]);
+        await load(w);
+        ok(val(w, 'nc_urls').length === 2 && val(w, 'nc_urls')[1] === S, val(w, 'nc_urls'));
+        ok(alerts(w).length === 2 && !alerts(w).some(a => a.tab === 'Comments'), alerts(w));
+        ok(val(w, 'nc_names')['vein/207'] === 'SSM' && val(w, 'nc_names')['steam/55'] === 'Old one', val(w, 'nc_names'));
+        w.store.nc_urls = JSON.stringify([P]);
+        w.mine = MINE([[55, 'Old one'], [56, 'New one']]);
+        day(w);
+        await load(w);
+        ok(val(w, 'nc_urls').join() === [P, S.replace('55', '56')].join(), val(w, 'nc_urls'));
+        const c = alerts(w).filter(a => a.tab === 'Comments');
+        ok(c.length === 1 && c[0].text === 'hi 56' && c[0].mod === 'New one', c);
+        ok(/Added to the list: Steam – New one/.test(val(w, 'nc_report').lines.join()), val(w, 'nc_report'));
+    },
+    async 'discovery: signed out of Steam warns, check still runs'(ok) {
+        const w = world({ [P]: posts(two, 2) });
+        w.mine = '<title>Sign In</title><body>login';
+        await load(w);
+        ok(/not signed in to Steam/.test(problem(w)) && alerts(w).length === 2 && val(w, 'nc_lastOk') > 0, val(w, 'nc_report'));
     },
     async 'comment quoting the challenge text is not a challenge'(ok) {
         const w = world({ [P]: posts(li(1, 'A', 'Performing security verification Just a moment'), 1) });

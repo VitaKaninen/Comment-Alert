@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Comment Alert
 // @namespace   https://github.com/VitaKaninen
-// @version     0.6.0
+// @version     0.7.0
 // @author      VitaKaninen
 // @description Once a day, checks your Nexus mods and Steam Workshop items for new comments and bug reports and alerts you.
 // @match       *://steamcommunity.com/*
@@ -19,6 +19,7 @@
 // @connect     nexusmods.com
 // @connect     www.nexusmods.com
 // @connect     steamcommunity.com
+// @connect     api.nexusmods.com
 // @updateURL   https://raw.githubusercontent.com/VitaKaninen/Comment-Alert/main/Comment-Alert.user.js
 // @downloadURL https://raw.githubusercontent.com/VitaKaninen/Comment-Alert/main/Comment-Alert.user.js
 // ==/UserScript==
@@ -309,6 +310,8 @@
     const SITE = 'https://www.nexusmods.com';
     const STEAM = 'https://steamcommunity.com';
     const WIDGETS = SITE + '/Core/Libs/Common/Widgets/';
+    const NEXUS_API = 'https://api.nexusmods.com/v2/graphql';
+    const MY_NEXUS_ID = '291742193';
     const DEFAULT_URLS = ['https://www.nexusmods.com/vein/mods/207'].concat([
         3656521665, 3651729781, 3651697413, 3629509583, 3626828086, 3615100092, 3564369362, 3540196958,
         3527623708, 3527617312, 3521383341, 3297737876
@@ -325,7 +328,7 @@
     const K = {
         seen: 'nc_seen', deep: 'nc_deep', alerts: 'nc_alerts', lastOk: 'nc_lastOk', lastTry: 'nc_lastTry',
         failUntil: 'nc_failUntil', lock: 'nc_lock', run: 'nc_run', cf: 'nc_cf', names: 'nc_names',
-        gen: 'nc_gen', report: 'nc_report', log: 'nc_log', urls: 'nc_urls'
+        gen: 'nc_gen', report: 'nc_report', log: 'nc_log', urls: 'nc_urls', known: 'nc_known'
     };
 
     // ---- storage
@@ -403,6 +406,79 @@
         }
         if (!out.length) say(ctx, 'No mods listed in Settings');
         return out.sort((a, b) => (a.mod.site === 'steam' ? 0 : 1) - (b.mod.site === 'steam' ? 0 : 1));
+    }
+
+    // ---- finding new mods
+    const tabsOf = (mod) => mod.site === 'steam' ? ['comments'] : ['posts', 'bugs'];
+    const num = (s) => parseInt(String(s).replace(/,/g, ''), 10);
+
+    // Your Workshop items, from the signed-in "my workshop files" page.
+    async function steamMine(ctx) {
+        const out = [];
+        for (let p = 1; p <= 20; p++) {
+            const doc = (await send(ctx, { url: STEAM + '/my/myworkshopfiles/?numperpage=30&p=' + p })).doc;
+            const box = doc.querySelector('.workshopBrowseItems');
+            if (!box) throw new Error(p === 1 ? 'not signed in to Steam, or the page changed' : 'page ' + p + ' unexpected');
+            const items = box.querySelectorAll('.workshopItem');
+            for (const it of items) {
+                const a = it.querySelector('a[href*="filedetails/?id="]');
+                const mod = a && parseMod(new URL(a.getAttribute('href'), STEAM).href);
+                if (mod) out.push({ mod, url: STEAM + '/sharedfiles/filedetails/?id=' + mod.id, name: squash((it.querySelector('.workshopItemTitle') || {}).textContent) });
+            }
+            const m = /(\d[\d,]*)\s*-\s*(\d[\d,]*)\s+of\s+(\d[\d,]*)/.exec(squash((doc.querySelector('.workshopBrowsePagingInfo') || {}).textContent));
+            if (!m || !items.length || num(m[2]) >= num(m[3])) break;
+        }
+        return out;
+    }
+
+    // Your published Nexus mods, from the public API (no Cloudflare there).
+    async function nexusMine(ctx) {
+        const out = [];
+        for (let offset = 0; offset < 500; offset += 50) {
+            const query = '{ mods(filter:{uploaderId:[{value:"' + MY_NEXUS_ID + '",op:EQUALS}]}, offset:' + offset
+                + ', count:50){ totalCount nodes { modId name status game { domainName } } } }';
+            const r = await send(ctx, { method: 'POST', url: NEXUS_API, json: true, data: JSON.stringify({ query }), headers: { 'Content-Type': 'application/json' } });
+            const d = JSON.parse(r.text).data.mods;
+            for (const n of d.nodes) {
+                if (n.status !== 'published') continue;
+                const mod = { site: 'nexus', game: n.game.domainName, id: n.modId };
+                out.push({ mod, url: SITE + '/' + mod.game + '/mods/' + mod.id, name: n.name });
+            }
+            if (!d.nodes.length || offset + 50 >= d.totalCount) break;
+        }
+        return out;
+    }
+
+    // Adds mods not seen before to the list; one the user removed stays removed (`nc_known`).
+    async function discover(ctx) {
+        const found = [];
+        for (const [what, f] of [['Steam Workshop items', steamMine], ['Nexus mods', nexusMine]]) {
+            try { found.push(...await f(ctx)); } catch (e) {
+                if (e instanceof Aborted) throw e;
+                say(ctx, '⚠ Could not list your ' + what + ' (' + e.message + ')');
+            }
+        }
+        keepLock(ctx.gen);
+        const known = get(K.known, null);
+        const k = new Set(known || []);
+        const list = urls().slice();
+        const have = new Set(list.map(parseMod).filter(Boolean).map(mod => keyOf({ mod })));
+        const seen = get(K.seen, {});
+        let added = 0;
+        for (const f of found) {
+            const key = keyOf({ mod: f.mod });
+            setName(f.mod, f.name);
+            if (k.has(key)) continue;
+            k.add(key);
+            if (have.has(key)) continue;
+            have.add(key);
+            list.push(f.url);
+            added++;
+            if (known) seen[key] = Object.assign(...tabsOf(f.mod).map(tab => ({ [tab]: {} })), seen[key]);
+            say(ctx, 'Added to the list: ' + (f.mod.site === 'steam' ? 'Steam' : 'Nexus') + ' – ' + (f.name || f.url));
+        }
+        put(K.known, Array.from(k));
+        if (added) { put(K.urls, list); put(K.seen, seen); }
     }
 
     // ---- page recognition
@@ -804,6 +880,7 @@
         try {
             let run = get(K.run);
             if (!run || (opts.manual && !opts.live) || Date.now() - run.started > DAY) {
+                await discover(ctx);
                 run = { started: Date.now(), todo: targets(ctx), bugs: {}, lines: [] };
             }
             ctx.lines = (run.lines || []).concat(ctx.lines);

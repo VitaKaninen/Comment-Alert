@@ -19,6 +19,10 @@ Tests: serve this folder (`.claude/launch.json` "tests"), open `/tests/run.html`
 - Alerts (user's design, v0.5.0): a banner on every Steam/Nexus page until dismissed; no background tabs.
   GM_notification was removed: it never displays for the user. Problems go to `⚠ Show last report` only.
 - A tab never read before (no `nc_seen` entry) takes its existing items as seen, without alerts (no flood on add).
+- Each new run first adds new mods to `nc_urls` (user, v0.7.0): Steam from `/my/myworkshopfiles/?numperpage=30`
+  (signed-in; only the user's account is ever signed in), Nexus from the API by uploader id. `nc_known` holds every id
+  ever found, so a mod the user removed is not re-added. Very first look (`nc_known` unset) = old mods, baseline;
+  later finds get an empty `nc_seen` entry so their existing comments alert. A failed lookup warns, the check goes on.
 - Steam targets are read before Nexus, so a Cloudflare block cannot hold them up.
 - Renamed in v0.6.0 (repo, file, `@name` "Nexus Check" → "Comment Alert"): the old install's update URL is dead, so the
   user reinstalls from the new raw URL and removes the old script. Storage keys keep their `nc_` prefix.
@@ -27,8 +31,13 @@ Tests: serve this folder (`.claude/launch.json` "tests"), open `/tests/run.html`
 
 ## Verified 2026-11-25 (built-in pane, logged out)
 
-**Nexus API** (`api.nexusmods.com/v2/graphql`, no Cloudflare) lists mods but has no mod comments or bugs; no
-longer used (mods come from Settings). Mod name: `#pagetitle h1`, or `meta[property="og:title"]`.
+**Nexus API** (`api.nexusmods.com/v2/graphql`, no Cloudflare, no login): `mods(filter:{uploaderId:[{value:"291742193",
+op:EQUALS}]})` lists the user's mods (used for discovery); it has no mod comments or bugs. Mod name on the page:
+`#pagetitle h1`, or `meta[property="og:title"]`.
+
+**Steam "my workshop files"** (verified 2026-12-05, signed in): `/my/myworkshopfiles/` redirects to the profile's list;
+signed out it redirects to the login page. Items `.workshopBrowseItems .workshopItem a[href*="filedetails/?id="]`,
+title `.workshopItemTitle`, paging text `.workshopBrowsePagingInfo` "Showing 1-12 of 12 entries", pages `&p=N`.
 
 **Posts** (`?tab=posts`): `li.comment#comment-N`, name `.comment-name a`, body `#comment-content-N`
 (`.comment-content-text`), date `time[data-date]` (epoch s). Replies are `li.comment` nested in
