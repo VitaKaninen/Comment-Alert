@@ -1,10 +1,11 @@
 // ==UserScript==
 // @name        Nexus Check
 // @namespace   https://github.com/VitaKaninen
-// @version     0.4.0
+// @version     0.5.0
 // @author      VitaKaninen
-// @description Once a day, checks your Nexus Mods pages for new posts and bug reports and alerts you.
-// @match       *://*/*
+// @description Once a day, checks your Nexus mods and Steam Workshop items for new comments and bug reports and alerts you.
+// @match       *://steamcommunity.com/*
+// @match       *://*.nexusmods.com/*
 // @run-at      document-idle
 // @inject-into content
 // @grant       GM_setValue
@@ -17,7 +18,7 @@
 // @grant       GM_unregisterMenuCommand
 // @connect     nexusmods.com
 // @connect     www.nexusmods.com
-// @connect     api.nexusmods.com
+// @connect     steamcommunity.com
 // @updateURL   https://raw.githubusercontent.com/VitaKaninen/Nexus-Check/main/Nexus-Check.user.js
 // @downloadURL https://raw.githubusercontent.com/VitaKaninen/Nexus-Check/main/Nexus-Check.user.js
 // ==/UserScript==
@@ -305,24 +306,26 @@
 
     // ---- constants
     const ME = 'vitakaninen';
-    const MY_ID = '291742193';
     const SITE = 'https://www.nexusmods.com';
-    const API = 'https://api.nexusmods.com/v2/graphql';
+    const STEAM = 'https://steamcommunity.com';
     const WIDGETS = SITE + '/Core/Libs/Common/Widgets/';
-    const FALLBACK_MODS = [{ game: 'vein', id: 207, name: 'Startup Settings Manager' }];
+    const DEFAULT_URLS = ['https://www.nexusmods.com/vein/mods/207'].concat([
+        3656521665, 3651729781, 3651697413, 3629509583, 3626828086, 3615100092, 3564369362, 3540196958,
+        3527623708, 3527617312, 3521383341, 3297737876
+    ].map(id => STEAM + '/sharedfiles/filedetails/?id=' + id));
     const MIN = 60000, HOUR = 60 * MIN, DAY = 24 * HOUR;
     const LOCK_MS = 90000;        // longer than one request can take
     const BEAT_MS = 3 * MIN;      // a challenge tab silent this long counts as closed
     const MAX_PAGES = 30;
     const MAX_DETAILS = 10;
-    const MAX_TABS = 10;
     const MAX_OPENS = 2;          // challenge tabs per target per run
+    const STEAM_PAGE = 50;
     const VERSION = (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '?';
 
     const K = {
         seen: 'nc_seen', deep: 'nc_deep', alerts: 'nc_alerts', lastOk: 'nc_lastOk', lastTry: 'nc_lastTry',
-        failUntil: 'nc_failUntil', lock: 'nc_lock', run: 'nc_run', cf: 'nc_cf', mods: 'nc_mods',
-        gen: 'nc_gen', report: 'nc_report', log: 'nc_log'
+        failUntil: 'nc_failUntil', lock: 'nc_lock', run: 'nc_run', cf: 'nc_cf', names: 'nc_names',
+        gen: 'nc_gen', report: 'nc_report', log: 'nc_log', urls: 'nc_urls'
     };
 
     // ---- storage
@@ -359,8 +362,51 @@
         if (l && l.id === me) del(K.lock);
     }
 
+    // ---- the mod list
+    // A Nexus mod or Steam Workshop item from any of its page addresses; null for anything else.
+    function parseMod(raw) {
+        let u;
+        try { u = new URL(String(raw).trim()); } catch (_) { return null; }
+        const h = u.hostname.replace(/^www\./, '');
+        let m;
+        if (h === 'nexusmods.com' && (m = /^\/(?:games\/)?([^/]+)\/mods\/(\d+)/.exec(u.pathname))) return { site: 'nexus', game: m[1], id: +m[2] };
+        const id = u.searchParams.get('id') || '';
+        if (h === 'steamcommunity.com' && /^\/(sharedfiles|workshop)\/filedetails\/?$/.test(u.pathname) && /^\d+$/.test(id)) return { site: 'steam', id };
+        return null;
+    }
+
+    const urls = () => get(K.urls, DEFAULT_URLS);
+    const keyOf = (t) => t.mod.site === 'steam' ? 'steam/' + t.mod.id : t.mod.game + '/' + t.mod.id;
+    const urlOf = (t) => t.mod.site === 'steam' ? STEAM + '/sharedfiles/filedetails/?id=' + t.mod.id
+        : SITE + '/' + t.mod.game + '/mods/' + t.mod.id + '?tab=' + t.tab;
+    const tabName = (tab) => ({ bugs: 'Bugs', posts: 'Posts', comments: 'Comments' })[tab];
+    const nameOf = (mod) => get(K.names, {})[keyOf({ mod })] || (mod.site === 'steam' ? 'Workshop ' + mod.id : mod.game + ' ' + mod.id);
+
+    function setName(mod, name) {
+        const n = get(K.names, {});
+        const k = keyOf({ mod });
+        if (name && n[k] !== name) { n[k] = name; put(K.names, n); }
+    }
+
+    // Every tab to read, Steam first (no Cloudflare there, so a Nexus block cannot hold it up).
+    function targets(ctx) {
+        const out = [], have = new Set();
+        for (const u of urls()) {
+            const mod = parseMod(u);
+            if (!mod) { say(ctx, '⚠ Not a mod page, skipped: ' + u); continue; }
+            for (const tab of mod.site === 'steam' ? ['comments'] : ['posts', 'bugs']) {
+                const t = { mod, tab, opens: 0 };
+                if (have.has(keyOf(t) + '/' + tab)) continue;
+                have.add(keyOf(t) + '/' + tab);
+                out.push(t);
+            }
+        }
+        if (!out.length) say(ctx, 'No mods listed in Settings');
+        return out.sort((a, b) => (a.mod.site === 'steam' ? 0 : 1) - (b.mod.site === 'steam' ? 0 : 1));
+    }
+
     // ---- page recognition
-    const squash = (s) => String(s || '').replace(/[\s ]+/g, ' ').trim();
+    const squash = (s) => String(s || '').replace(/[\s ]+/g, ' ').trim();
     const parse = (html) => new DOMParser().parseFromString(html, 'text/html');
 
     // True when a document is Cloudflare's check rather than a Nexus page.
@@ -439,6 +485,20 @@
         return { items: out, pages: lastPage(doc), page: currentPage(doc), filtered: !!st && st.value !== '-1' && st.value !== '' };
     }
 
+    // Steam comments from the thread's rendered HTML; `own` = the item's author.
+    function parseSteam(doc, owner) {
+        return Array.from(doc.querySelectorAll('.commentthread_comment[id^="comment_"]')).map(c => {
+            const a = c.querySelector('.commentthread_author_link');
+            const p = a && /\/profiles\/(\d+)\/?$/.exec(a.getAttribute('href') || '');
+            return {
+                id: c.id.slice(8),
+                who: squash(a && a.textContent),
+                own: !!c.querySelector('.commentthread_workshop_authorbadge') || (!!p && p[1] === owner),
+                text: textOf(c.querySelector('.commentthread_comment_text'))
+            };
+        });
+    }
+
     // The address behind a tab's own "page N" button, from the page's inline script.
     function pageUrl(doc, widget, n) {
         const s = Array.from(doc.scripts).map(x => x.textContent).find(t => t.includes("RH.id = '" + widget + "'"));
@@ -493,59 +553,26 @@
         }
     }
 
-    // ---- my mods
-    async function findMods(ctx) {
-        const mods = [];
-        for (let offset = 0; offset < 500; offset += 50) {
-            const query = '{ mods(filter:{uploaderId:[{value:"' + MY_ID + '",op:EQUALS}]}, offset:' + offset
-                + ', count:50){ totalCount nodes { modId name status game { domainName } } } }';
-            const r = await send(ctx, {
-                method: 'POST', url: API, json: true, data: JSON.stringify({ query }),
-                headers: { 'Content-Type': 'application/json' }
-            });
-            const d = JSON.parse(r.text).data.mods;
-            for (const n of d.nodes) {
-                if (n.status === 'published') mods.push({ game: n.game.domainName, id: n.modId, name: n.name });
-            }
-            if (!d.nodes.length || offset + 50 >= d.totalCount) break;
-        }
-        if (!mods.length) throw new Error('no mods listed');
-        return mods;
-    }
-
-    async function modList(ctx) {
-        try {
-            const mods = await findMods(ctx);
-            put(K.mods, mods);
-            say(ctx, 'Mod list: ' + mods.length + ' found automatically');
-            return mods;
-        } catch (e) {
-            if (e instanceof Aborted) throw e;
-            const saved = get(K.mods);
-            say(ctx, 'Mod list: failed (' + e.message + '), using the ' + (saved ? 'last known list' : 'built-in list'));
-            return saved || FALLBACK_MODS;
-        }
-    }
-
     // ---- state
-    const keyOf = (t) => t.mod.game + '/' + t.mod.id;
-    const urlOf = (t) => SITE + '/' + t.mod.game + '/mods/' + t.mod.id + '?tab=' + t.tab;
-    const tabName = (tab) => (tab === 'bugs' ? 'Bugs' : 'Posts');
-
     function seenOf(t) {
         const s = get(K.seen, {})[keyOf(t)];
         return (s && s[t.tab]) || {};
     }
 
+    // A tab never read before: its existing items are taken as seen, without alerts.
+    const firstTime = (t) => { const s = get(K.seen, {})[keyOf(t)]; return !s || !s[t.tab]; };
+
     // Alerts are queued before items are marked seen, so a crash between repeats an alert rather than losing it.
-    function commit(ctx, t, seen, alerts) {
+    function commit(ctx, t, seen, alerts, first) {
         keepLock(ctx.gen);
+        if (first) alerts = [];
         if (alerts.length) addAlerts(alerts);
         const all = get(K.seen, {});
         const k = keyOf(t);
         all[k] = Object.assign({}, all[k], { [t.tab]: seen });
         put(K.seen, all);
-        ctx.fresh.push(...alerts);
+        const n = Object.keys(seen).length;
+        say(ctx, label(t) + ': ' + (first ? 'first check, ' + n + ' existing marked seen' : n + ' known, ' + alerts.length + ' new'));
     }
 
     function addAlerts(list) {
@@ -553,6 +580,8 @@
         const have = new Set(cur.map(a => a.k));
         put(K.alerts, cur.concat(list.filter(a => !have.has(a.k)).map(a => Object.assign({ t: Date.now() }, a))));
     }
+
+    const isDeep = (t) => !!get(K.deep, {})[keyOf(t) + '/' + t.tab];
 
     function setDeep(t, on) {
         const d = get(K.deep, {});
@@ -566,15 +595,16 @@
     // A problem: marks the report's menu item.
     function warn(ctx, t, what) { say(ctx, '⚠ ' + label(t) + ': ' + what); }
 
-    const label = (t) => t.mod.name + ' / ' + tabName(t.tab);
+    const label = (t) => nameOf(t.mod) + ' / ' + tabName(t.tab);
     const snip = (s) => { const x = squash(s); return x.length > 140 ? x.slice(0, 140) + '…' : x; };
     const isMe = (who) => squash(who).toLowerCase() === ME;
+    const alertOf = (t, id, who, text) => ({ k: keyOf(t) + '/' + t.tab + '/' + id, mod: nameOf(t.mod), tab: tabName(t.tab), who, text: snip(text), url: urlOf(t) });
 
-    // ---- reading one tab
+    // ---- reading one Nexus tab
     // Walks pages until one holds nothing new; an interrupted walk is resumed in full next time.
     async function walk(ctx, t, first, parser, widget, isNew) {
         const pages = [first.parsed];
-        const deep = !!get(K.deep, {})[keyOf(t) + '/' + t.tab];
+        const deep = isDeep(t);
         const total = first.parsed.pages;
         let complete = true;
         for (let n = 2; n <= total; n++) {
@@ -599,7 +629,13 @@
         return { items: Array.from(by.values()), all: complete && pages.length === total };
     }
 
+    function nexusName(t, doc) {
+        const h = doc.querySelector('#pagetitle h1') || doc.querySelector('meta[property="og:title"]');
+        if (h) setName(t.mod, squash(h.content || h.textContent));
+    }
+
     async function readPosts(ctx, t, doc) {
+        nexusName(t, doc);
         const nav = navTab(doc, 'posts');
         const parsed = parsePosts(doc);
         if (!parsed.items.length) {
@@ -607,17 +643,16 @@
             const n = parsed.count != null ? parsed.count : nav && nav.count;
             if (n !== 0) throw new Error('no comments recognised (layout changed?)');
         }
+        const first = firstTime(t);
         const seen = Object.assign({}, seenOf(t));
         const got = await walk(ctx, t, { doc, parsed }, parsePosts, 'CommentContainer', i => !seen[i.id]);
         const alerts = [];
         for (const i of got.items) {
             if (seen[i.id]) continue;
             seen[i.id] = 1;
-            if (isMe(i.who)) continue;
-            alerts.push({ k: keyOf(t) + '/posts/' + i.id, mod: t.mod.name, tab: 'Posts', who: i.who, text: snip(i.text), url: urlOf(t) });
+            if (!isMe(i.who)) alerts.push(alertOf(t, i.id, i.who, i.text));
         }
-        commit(ctx, t, seen, alerts);
-        say(ctx, label(t) + ': ' + got.items.length + ' read, ' + alerts.length + ' new');
+        commit(ctx, t, seen, alerts, first);
         if (got.all && parsed.count != null && got.items.length !== parsed.count) {
             warn(ctx, t, 'Nexus says ' + parsed.count + ' comments but ' + got.items.length + ' were recognised');
         }
@@ -647,6 +682,7 @@
     }
 
     async function readBugs(ctx, t, doc) {
+        nexusName(t, doc);
         const nav = navTab(doc, 'bugs');
         if (hasNav(doc) && !nav) { say(ctx, label(t) + ': tab is disabled'); return; }
         if (!doc.querySelector('#tab-modbugs')) throw new Error('bug list not found (layout changed?)');
@@ -655,25 +691,72 @@
         if (!parsed.items.length && !/No issues reported/i.test(doc.querySelector('#tab-modbugs').textContent) && !(nav && nav.count === 0)) {
             throw new Error('no bugs recognised (layout changed?)');
         }
+        const first = firstTime(t);
         const seen = Object.assign({}, seenOf(t));
         const changed = (i) => !(i.id in seen) || i.replies > seen[i.id];
         const got = await walk(ctx, t, { doc, parsed }, parseBugs, 'ModBugsTab', changed);
         const alerts = [];
         for (const i of got.items) {
-            if (!changed(i)) { seen[i.id] = i.replies; continue; }
+            if (first || !changed(i)) { seen[i.id] = i.replies; continue; }
             const fresh = !(i.id in seen);
             const d = await bugDetail(ctx, i.id);
             const names = (d && d.names) || [];
             seen[i.id] = i.replies;
             if (names.length && names.every(isMe)) continue;
-            alerts.push({
-                k: keyOf(t) + '/bugs/' + i.id + '/' + i.replies, mod: t.mod.name, tab: 'Bugs',
-                who: fresh ? names[0] || '' : names.length ? 'New reply (thread: ' + names.join(', ') + ')' : 'New reply',
-                text: snip(i.title + (fresh && d && d.text ? ': ' + d.text : '')), url: urlOf(t)
-            });
+            alerts.push(alertOf(t, i.id + '/' + i.replies,
+                fresh ? names[0] || '' : names.length ? 'New reply (thread: ' + names.join(', ') + ')' : 'New reply',
+                i.title + (fresh && d && d.text ? ': ' + d.text : '')));
         }
-        commit(ctx, t, seen, alerts);
-        say(ctx, label(t) + ': ' + got.items.length + ' read, ' + alerts.length + ' new');
+        commit(ctx, t, seen, alerts, first);
+    }
+
+    // ---- reading one Steam item
+    // The item page gives the thread's owner and title; the comments come 50 at a time as JSON, newest first.
+    async function readSteam(ctx, t) {
+        const page = (await send(ctx, { url: urlOf(t) })).doc;
+        const area = page.querySelector('.commentthread_area[id^="commentthread_PublishedFile_Public_"]');
+        const m = area && /_Public_(\d+)_\d+_area$/.exec(area.id);
+        if (!m) throw new Error('comment thread not found (item hidden or removed, or layout changed?)');
+        const owner = m[1];
+        setName(t.mod, squash((page.querySelector('.workshopItemTitle') || {}).textContent));
+        const first = firstTime(t);
+        const seen = Object.assign({}, seenOf(t));
+        const deep = isDeep(t);
+        const by = new Map();
+        let complete = true, end = false, total = 0;
+        for (let start = 0; ; start += STEAM_PAGE) {
+            let items;
+            try {
+                const r = await send(ctx, {
+                    method: 'POST', url: STEAM + '/comment/PublishedFile_Public/render/' + owner + '/' + t.mod.id + '/', json: true,
+                    data: 'start=' + start + '&count=' + STEAM_PAGE,
+                    headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest' }
+                });
+                const j = JSON.parse(r.text);
+                if (!j || !j.success || typeof j.comments_html !== 'string' || typeof j.total_count !== 'number') throw new Error('unexpected reply');
+                total = j.total_count;
+                items = parseSteam(parse(j.comments_html), owner);
+                if (!items.length && start < total) throw new Error('no comments recognised (layout changed?)');
+            } catch (e) {
+                if (e instanceof Aborted || start === 0) throw e;
+                complete = false;
+                warn(ctx, t, 'comments ' + (start + 1) + ' onward could not be read (' + e.message + '); will retry next check');
+                break;
+            }
+            for (const i of items) by.set(i.id, i);
+            if (start + STEAM_PAGE >= total) { end = true; break; }
+            if (!deep && !items.some(i => !seen[i.id])) break;
+            if (start + STEAM_PAGE >= MAX_PAGES * STEAM_PAGE) { warn(ctx, t, 'only the newest ' + (MAX_PAGES * STEAM_PAGE) + ' of ' + total + ' comments were read'); break; }
+        }
+        setDeep(t, !complete);
+        const alerts = [];
+        for (const i of by.values()) {
+            if (seen[i.id]) continue;
+            seen[i.id] = 1;
+            if (!i.own) alerts.push(alertOf(t, i.id, i.who, i.text));
+        }
+        commit(ctx, t, seen, alerts, first);
+        if (end && by.size !== total) warn(ctx, t, 'Steam says ' + total + ' comments but ' + by.size + ' were recognised');
     }
 
     // ---- Cloudflare
@@ -702,27 +785,26 @@
     }
 
     // ---- the check
-    // True when this tab is the given mod tab, whatever else its address carries.
+    // True when this tab is the given page, whatever else its address carries.
     function isPage(url) {
         const u = new URL(url);
+        const here = new URLSearchParams(location.search);
         return location.hostname === u.hostname && location.pathname === u.pathname
-            && new URLSearchParams(location.search).get('tab') === u.searchParams.get('tab');
+            && here.get('tab') === u.searchParams.get('tab') && here.get('id') === u.searchParams.get('id');
     }
 
-    const matchesHere = (t) => isPage(urlOf(t));
+    const matchesHere = (t) => t.mod.site === 'nexus' && isPage(urlOf(t));
 
-    // Reads every remaining tab; opts.live lets the loaded page stand in for its own request.
+    // Reads every remaining tab; opts.live lets the loaded Nexus page stand in for its own request.
     async function runCheck(opts) {
         if (!await takeLock()) return 'busy';
-        const ctx = { gen: get(K.gen, 0), lines: [], fresh: [], bugs: {}, details: 0, noDetail: false };
+        const ctx = { gen: get(K.gen, 0), lines: [], bugs: {}, details: 0, noDetail: false };
         let status = 'ok';
         put(K.lastTry, Date.now());
         try {
             let run = get(K.run);
             if (!run || (opts.manual && !opts.live) || Date.now() - run.started > DAY) {
-                const mods = await modList(ctx);
-                run = { started: Date.now(), todo: [], bugs: {}, lines: [] };
-                for (const mod of mods) for (const tab of ['posts', 'bugs']) run.todo.push({ mod, tab, opens: 0 });
+                run = { started: Date.now(), todo: targets(ctx), bugs: {}, lines: [] };
             }
             ctx.lines = (run.lines || []).concat(ctx.lines);
             ctx.bugs = run.bugs || {};
@@ -735,11 +817,13 @@
             for (const t of order) {
                 const live = opts.live && matchesHere(t) && !isChallengeDoc(document);
                 try {
-                    if (t.tab === 'bugs' && !live && ctx.bugs[keyOf(t)] === 0) {
+                    if (t.mod.site === 'steam') {
+                        await readSteam(ctx, t);
+                    } else if (t.tab === 'bugs' && !live && ctx.bugs[keyOf(t)] === 0) {
                         say(ctx, label(t) + ': 0 bugs listed, no request needed');
                     } else {
                         const doc = live ? document : (await send(ctx, { url: urlOf(t) })).doc;
-                        say(ctx, label(t) + ': ' + (live ? 'reading the loaded page' : 'background request worked'));
+                        if (live) say(ctx, label(t) + ': reading the loaded page');
                         if (live && currentPage(doc) !== 1) throw new Error('the loaded page is not on page 1');
                         await (t.tab === 'posts' ? readPosts : readBugs)(ctx, t, doc);
                     }
@@ -781,26 +865,14 @@
             say(ctx, 'Stopped: ' + e.message);
             if (status === 'failed') put(K.failUntil, Date.now() + HOUR);
         } finally {
-            if (status !== 'aborted') {
-                const n = openPages(ctx.fresh);
-                if (n) say(ctx, 'Opened ' + n + ' background tab' + (n === 1 ? '' : 's'));
-                put(K.report, { t: Date.now(), status, lines: ctx.lines });
-            }
+            if (status !== 'aborted') put(K.report, { t: Date.now(), status, lines: ctx.lines });
             dropLock();
             render();
         }
         return status;
     }
 
-    // ---- alerts: background tabs
-    // One background tab per page holding something new, unless this tab is already that page.
-    function openPages(list) {
-        const urls = Array.from(new Set(list.map(a => a.url))).filter(u => !isPage(u)).slice(0, MAX_TABS);
-        for (const u of urls) GM_openInTab(u, { active: false });
-        return urls.length;
-    }
-
-    // ---- alerts: banner
+    // ---- UI helpers
     function el(tag, css, text) {
         const e = document.createElement(tag);
         e.style.cssText = css;
@@ -810,7 +882,9 @@
 
     const FONT = 'font:13px/1.4 system-ui,sans-serif;';
     const BTN = FONT + 'background:#45475a;color:#cdd6f4;border:0;border-radius:4px;padding:3px 9px;cursor:pointer;';
-    let bannerHost = null, panelHost = null, showAll = false;
+    const BOX = FONT + 'background:#1e1e2e;color:#cdd6f4;border:1px solid #89b4fa;border-radius:8px;box-shadow:0 4px 18px #0009;';
+    const VER = () => el('div', 'color:#6c7086;font-size:11px;text-align:right;', 'v' + VERSION);
+    let bannerHost = null, panelHost = null;
 
     function mount(css) {
         const host = el('div', 'all:initial;position:fixed;z-index:2147483647;' + css);
@@ -819,27 +893,25 @@
         return { host, root };
     }
 
-    // An alert shows on its own page; on every page once ignored for a day, or when asked for from the menu.
-    const shownHere = (a) => showAll || isPage(a.url) || Date.now() - (a.t || 0) > DAY;
-
+    // ---- alerts banner
     function dismiss(list) {
         const gone = new Set(list.map(a => a.k));
         put(K.alerts, get(K.alerts, []).filter(a => !gone.has(a.k)));
         render();
     }
 
-    // Redraws the banner from the stored queue.
+    // Redraws the banner from the stored queue; it stays on every page until dismissed.
     function render() {
         buildMenu();
         if (!isHtml) return;
-        const list = get(K.alerts, []).filter(shownHere);
+        const list = get(K.alerts, []);
         if (bannerHost) { bannerHost.remove(); bannerHost = null; }
         if (!list.length || isChallengeHere()) return;
         const { host, root } = mount('top:12px;right:12px;width:min(400px,calc(100vw - 24px));');
         bannerHost = host;
-        const box = el('div', FONT + 'background:#1e1e2e;color:#cdd6f4;border:1px solid #89b4fa;border-radius:8px;box-shadow:0 4px 18px #0009;max-height:70vh;display:flex;flex-direction:column;overflow:hidden;text-align:left;');
+        const box = el('div', BOX + 'max-height:70vh;display:flex;flex-direction:column;overflow:hidden;text-align:left;');
         const head = el('div', 'display:flex;align-items:center;gap:8px;padding:8px 10px;background:#313244;');
-        head.appendChild(el('b', 'flex:1;color:#89b4fa;', 'Nexus: ' + list.length + (list.length === 1 ? ' alert' : ' alerts')));
+        head.appendChild(el('b', 'flex:1;color:#89b4fa;', 'Mod comments: ' + list.length + (list.length === 1 ? ' alert' : ' alerts')));
         const all = el('button', BTN, 'Dismiss all');
         all.addEventListener('click', () => dismiss(list));
         head.appendChild(all);
@@ -865,62 +937,154 @@
     function toast(text) {
         if (!isHtml) return;
         const { host, root } = mount('bottom:24px;left:50%;transform:translateX(-50%);');
-        root.appendChild(el('div', FONT + 'background:#1e1e2e;color:#cdd6f4;border:1px solid #89b4fa;border-radius:8px;padding:10px 16px;box-shadow:0 4px 18px #0009;', text));
+        root.appendChild(el('div', BOX + 'padding:10px 16px;', text));
         setTimeout(() => host.remove(), 3000);
+    }
+
+    // ---- panels
+    function panel(css) {
+        if (panelHost) panelHost.remove();
+        const { host, root } = mount(css);
+        panelHost = host;
+        const box = el('div', BOX + 'padding:12px;box-sizing:border-box;display:flex;flex-direction:column;gap:8px;');
+        root.appendChild(box);
+        const close = () => { host.remove(); if (panelHost === host) panelHost = null; };
+        return { box, close };
     }
 
     // The last check's outcome and the request log, selectable for copying.
     function showReport() {
-        if (panelHost) panelHost.remove();
-        const r = get(K.report);
-        const { host, root } = mount('inset:8vh 10vw;');
-        panelHost = host;
-        const box = el('div', FONT + 'background:#1e1e2e;color:#cdd6f4;border:1px solid #89b4fa;border-radius:8px;padding:12px;height:100%;box-sizing:border-box;display:flex;flex-direction:column;gap:8px;');
+        const { box, close } = panel('inset:8vh 10vw;');
+        box.style.height = '100%';
         const ta = el('textarea', 'flex:1;background:#313244;color:#cdd6f4;border:0;border-radius:4px;padding:8px;font:12px/1.5 monospace;resize:none;');
         ta.readOnly = true;
+        const r = get(K.report);
         const ok = get(K.lastOk, 0);
         ta.value = 'Last complete check: ' + (ok ? new Date(ok).toISOString() : 'never') + '\n'
             + (r ? 'Last run: ' + new Date(r.t).toISOString() + '  ' + r.status + '\n\n' + r.lines.join('\n') : 'No run yet') + '\n\n' + usLog.text();
-        const close = el('button', BTN + 'align-self:flex-start;', 'Close');
-        close.addEventListener('click', () => host.remove());
-        box.append(ta, close, el('div', 'color:#6c7086;font-size:11px;text-align:right;', 'v' + VERSION));
-        root.appendChild(box);
+        const b = el('button', BTN + 'align-self:flex-start;', 'Close');
+        b.addEventListener('click', close);
+        box.append(ta, b, VER());
+    }
+
+    // The list of mod pages to check: one row each, add by address or "this page", or edit as text.
+    function showSettings() {
+        const { box, close } = panel('top:8vh;left:50%;transform:translateX(-50%);width:min(680px,calc(100vw - 24px));max-height:84vh;display:flex;');
+        box.style.cssText += 'width:100%;';
+        const list = urls().slice();
+        const save = () => put(K.urls, list.slice());
+        box.appendChild(el('b', 'color:#89b4fa;font-size:15px;', 'Mod comment check – mods to watch'));
+        box.appendChild(el('div', 'color:#a6adc8;', 'Nexus mod pages (Posts and Bugs are checked) and Steam Workshop items (comments). Checked once a day from Steam or Nexus pages.'));
+
+        const addRow = el('div', 'display:flex;gap:6px;');
+        const input = el('input', FONT + 'flex:1;background:#313244;color:#cdd6f4;border:1px solid #45475a;border-radius:4px;padding:4px 8px;');
+        input.placeholder = 'https://steamcommunity.com/sharedfiles/filedetails/?id=…';
+        input.spellcheck = false;
+        const addBtn = el('button', BTN, 'Add');
+        addRow.append(input, addBtn);
+        const hereMod = parseMod(location.href);
+        let hereBtn = null;
+        if (hereMod) { hereBtn = el('button', BTN, 'Add this page'); addRow.appendChild(hereBtn); }
+
+        const entries = el('div', 'overflow:auto;min-height:60px;border:1px solid #313244;border-radius:4px;');
+        const ta = el('textarea', 'display:none;min-height:240px;background:#313244;color:#cdd6f4;border:0;border-radius:4px;padding:8px;font:12px/1.5 monospace;resize:vertical;');
+        ta.spellcheck = false;
+
+        const has = (mod) => list.some(u => { const m = parseMod(u); return m && keyOf({ mod: m }) === keyOf({ mod }); });
+        function draw() {
+            entries.replaceChildren();
+            if (!list.length) entries.appendChild(el('div', 'padding:8px;color:#6c7086;', 'No mods listed – nothing will be checked.'));
+            for (const u of list) {
+                const mod = parseMod(u);
+                const r = el('div', 'display:flex;align-items:center;gap:8px;padding:4px 8px;border-top:1px solid #313244;');
+                const t = el('div', 'flex:1;min-width:0;overflow-wrap:anywhere;');
+                t.appendChild(el('div', mod ? 'color:#a6e3a1;' : 'color:#f38ba8;', mod ? (mod.site === 'steam' ? 'Steam: ' : 'Nexus: ') + nameOf(mod) : 'Not a mod page – will be skipped'));
+                t.appendChild(el('div', 'color:#6c7086;font-size:11px;', u));
+                const x = el('button', BTN, '✕');
+                x.addEventListener('click', () => { list.splice(list.indexOf(u), 1); save(); draw(); });
+                r.append(t, x);
+                entries.appendChild(r);
+            }
+            if (hereBtn) hereBtn.disabled = has(hereMod);
+        }
+        function add(raw) {
+            const v = String(raw || '').trim();
+            if (!v) return;
+            const mod = parseMod(v);
+            if (mod && has(mod)) return toast('Already in the list');
+            if (!list.includes(v)) { list.push(v); save(); }
+            input.value = '';
+            draw();
+        }
+        addBtn.addEventListener('click', () => add(input.value));
+        input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(input.value); } });
+        if (hereBtn) hereBtn.addEventListener('click', () => add(location.href.replace(/#.*$/, '')));
+
+        const edit = el('button', BTN, 'Edit as text');
+        // Keeps the textarea's blur from committing before this click toggles.
+        edit.addEventListener('mousedown', (e) => e.preventDefault());
+        function commitText() {
+            if (ta.style.display === 'none') return;
+            const next = Array.from(new Set(ta.value.split('\n').map(s => s.trim()).filter(Boolean)));
+            list.length = 0;
+            list.push(...next);
+            save();
+            ta.style.display = 'none';
+            entries.style.display = addRow.style.display = '';
+            edit.textContent = 'Edit as text';
+            draw();
+        }
+        edit.addEventListener('click', () => {
+            if (ta.style.display !== 'none') return commitText();
+            ta.value = list.join('\n');
+            ta.style.display = 'block';
+            entries.style.display = addRow.style.display = 'none';
+            edit.textContent = 'Done';
+            ta.focus();
+        });
+        ta.addEventListener('blur', commitText);
+
+        const btns = el('div', 'display:flex;gap:6px;');
+        const closeBtn = el('button', BTN, 'Close');
+        closeBtn.addEventListener('click', () => { commitText(); close(); });
+        btns.append(edit, closeBtn);
+        box.append(addRow, entries, ta, btns, VER());
+        draw();
     }
 
     // ---- menu
     const SAID = {
-        ok: 'Nexus check finished', busy: 'A Nexus check is already running', aborted: 'Nexus check interrupted',
-        failed: 'Nexus check incomplete – see Show last report', blocked: 'Cloudflare check opened – complete it there'
+        ok: 'Mod check finished', busy: 'A mod check is already running', aborted: 'Mod check interrupted',
+        failed: 'Mod check incomplete – see Show last report', blocked: 'Cloudflare check opened – complete it there'
     };
 
     async function checkNow() {
         if (cfFresh()) return toast('A Cloudflare tab is already open – complete it there');
-        toast('Checking Nexus…');
+        toast('Checking mods…');
         toast(SAID[await runCheck({ manual: true })]);
     }
 
     function resetState() {
-        if (!confirm('Nexus Check: forget all seen comments and alerts? The next check will alert about everything again.')) return;
+        if (!confirm('Mod comment check: forget all seen comments and alerts? The mod list is kept. The next check takes every existing comment as seen.')) return;
         put(K.gen, get(K.gen, 0) + 1);
-        for (const k of ['seen', 'deep', 'alerts', 'lastOk', 'lastTry', 'failUntil', 'lock', 'run', 'cf', 'mods', 'report']) del(K[k]);
+        for (const k of ['seen', 'deep', 'alerts', 'lastOk', 'lastTry', 'failUntil', 'lock', 'run', 'cf', 'names', 'report']) del(K[k]);
         render();
-        toast('Nexus Check state cleared');
+        toast('Saved state cleared');
     }
 
     let menuIds = [], menuSig = '';
 
     // Rebuilt only when a label changed.
     function buildMenu() {
-        const n = get(K.alerts, []).length;
         const r = get(K.report);
         const bad = !!r && (r.status === 'failed' || r.lines.some(l => l.startsWith('⚠')));
-        const sig = n + '/' + bad;
+        const sig = String(bad);
         if (sig === menuSig) return;
         menuSig = sig;
         for (const id of menuIds) GM_unregisterMenuCommand(id);
         menuIds = [
             GM_registerMenuCommand('Check now', checkNow),
-            GM_registerMenuCommand('Unread alerts: ' + n, () => { showAll = true; render(); toast(n ? n + ' shown at top right' : 'No unread alerts'); }),
+            GM_registerMenuCommand('Settings', showSettings),
             GM_registerMenuCommand((bad ? '⚠ ' : '') + 'Show last report', showReport),
             GM_registerMenuCommand('Reset saved state', resetState)
         ];
@@ -935,6 +1099,7 @@
 
     async function start() {
         if (isChallengeHere()) { heartbeat(); buildMenu(); return; }
+        if (get('nc_mods') !== undefined) del('nc_mods');
         const old = get(K.alerts, []);
         if (old.some(a => a.warn)) put(K.alerts, old.filter(a => !a.warn));
         render();

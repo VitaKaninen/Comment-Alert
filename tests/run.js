@@ -11,11 +11,15 @@ const P = 'https://www.nexusmods.com/vein/mods/207?tab=posts', B = P.replace('po
 const two = li(1, 'XestrangedX', 'Not working.<br>Help', li(2, 'Bea', 'Which version?'));
 const mine = li(1, 'XestrangedX', 'Not working.', li(2, 'VitaKaninen', 'Which version?'));
 const p2 = `<div id="comment-container">${pager('CommentContainer', 2, 2)}<ol>${li(3, 'Al', 'old')}</ol></div>`;
-const api = JSON.stringify({ data: { mods: { totalCount: 1, nodes: [{ modId: 207, name: 'SSM', status: 'published', game: { domainName: 'vein' } }] } } });
+const S = 'https://steamcommunity.com/sharedfiles/filedetails/?id=55';
+const R = 'https://steamcommunity.com/comment/PublishedFile_Public/render/7656/55/';
+const sPage = '<title>Steam Workshop::Mine</title><body><div class="workshopItemTitle">Mine</div><div class="commentthread_area" id="commentthread_PublishedFile_Public_7656_55_area"></div>';
+const sc = (id, who, text, own) => `<div class="commentthread_comment" id="comment_${id}"><a class="commentthread_author_link" href="https://steamcommunity.com/profiles/${own ? 7656 : 1}"><bdi>${who}</bdi></a>${own === 'badge' ? '<span class="commentthread_workshop_authorbadge"> [author]</span>' : ''}<div class="commentthread_comment_text">${text}</div></div>`;
+const sj = (list, total) => JSON.stringify({ success: true, total_count: total, comments_html: list.join('') });
 
 let src;
 // One simulated page load sharing `w` (store, pages) with earlier ones.
-async function load(w, url = 'https://example.com/', html = '<body>', wait = 400) {
+async function load(w, url = 'https://steamcommunity.com/', html = '<body>', wait = 400) {
     const doc = new DOMParser().parseFromString(html, 'text/html');
     const menu = {};
     w.doc = doc;
@@ -28,7 +32,7 @@ async function load(w, url = 'https://example.com/', html = '<body>', wait = 400
         GM_openInTab: (u, o) => { const t = {}; (o.active ? w.tabs : w.bg).push({ u, t }); return t; },
         GM_xmlhttpRequest: (o) => {
             w.reqs.push(o.url);
-            const r = o.url.includes('api.') ? api : typeof w.pages === 'function' ? w.pages(o.url, o) : w.pages[o.url];
+            const r = typeof w.pages === 'function' ? w.pages(o.url, o) : w.pages[o.url];
             setTimeout(() => r === undefined ? o.onerror() : o.onload({ status: r === CH ? 403 : 200, responseText: r, responseHeaders: '' }), 1);
         },
         GM_info: { script: { version: 'test' } }, location: new URL(url), document: doc, confirm: () => true,
@@ -38,7 +42,8 @@ async function load(w, url = 'https://example.com/', html = '<body>', wait = 400
     await new Promise(r => setTimeout(r, wait));
     return menu;
 }
-const world = (pages) => ({ store: {}, bg: [], tabs: [], reqs: [], pages });
+// Nexus 207 already checked once (baseline taken), so its items alert.
+const world = (pages, urls = [P]) => ({ store: { nc_urls: JSON.stringify(urls), nc_seen: JSON.stringify({ 'vein/207': { posts: {}, bugs: {} } }) }, bg: [], tabs: [], reqs: [], pages });
 const val = (w, k) => w.store[k] && JSON.parse(w.store[k]);
 const day = (w) => { w.store.nc_lastOk = String(Date.now() - 25 * 36e5); w.store.nc_lastTry = '0'; };
 const alerts = (w) => val(w, 'nc_alerts') || [];
@@ -46,22 +51,22 @@ const banner = (w) => Array.from(w.doc.documentElement.children).some(e => e.sty
 const problem = (w) => (val(w, 'nc_report') || { lines: [] }).lines.filter(l => l.startsWith('⚠')).join();
 
 const T = {
-    async 'first run alerts all, reply nested'(ok) {
+    async 'new posts alert, reply nested; banner on any page, no background tabs'(ok) {
         const w = world({ [P]: posts(two, 2) });
         await load(w);
         ok(alerts(w).length === 2, alerts(w));
         ok(alerts(w)[0].text === 'Not working. Help' && alerts(w)[0].who === 'XestrangedX', alerts(w)[0]);
         ok(alerts(w)[1].who === 'Bea' && alerts(w)[1].text === 'Which version?', alerts(w)[1]);
         ok(val(w, 'nc_lastOk') > 0 && !val(w, 'nc_lock') && !val(w, 'nc_run'), w.store);
-        ok(w.bg.length === 1 && w.bg[0].u === P && !w.tabs.length, w.bg);
-        ok(!banner(w), 'banner on an unrelated page');
+        ok(!w.bg.length && !w.tabs.length, w.bg);
+        ok(banner(w), 'no banner');
         ok(!w.reqs.includes(B), w.reqs);
         const n = w.reqs.length;
         await load(w);
         ok(w.reqs.length === n, 'second load within 24h fetched');
         day(w);
         await load(w);
-        ok(alerts(w).length === 2 && w.reqs.length > n && w.bg.length === 1, 'repeat run');
+        ok(alerts(w).length === 2 && w.reqs.length > n, 'repeat run');
     },
     async 'own comments and own bugs are ignored'(ok) {
         const w = world((u) => u === P ? posts(mine, 2, 1) : u === B ? bugs(row(9, 'Crash', 1), 1)
@@ -69,7 +74,7 @@ const T = {
         w.store.nc_countOwn = 'true';
         const m = await load(w);
         ok(alerts(w).length === 1 && alerts(w)[0].who === 'XestrangedX', alerts(w));
-        ok(val(w, 'nc_lastOk') > 0 && w.bg.length === 1 && w.bg[0].u === P, w.bg);
+        ok(val(w, 'nc_lastOk') > 0, w.store);
         ok(!Object.keys(m).some(k => /own/.test(k)), Object.keys(m));
     },
     async 'two tabs at once run one check'(ok) {
@@ -89,7 +94,7 @@ const T = {
         await load(w, P + '&__cf_chl_rt_tk=x', CH);
         ok(w.tabs.length === 1 && val(w, 'nc_cf'), 'challenge page');
         await load(w, P, posts(two, 2, 1));
-        ok(alerts(w).length === 2 && banner(w) && !w.bg.length, w.bg);
+        ok(alerts(w).length === 2 && banner(w), w.store);
         ok(w.tabs.length === 2 && w.tabs[1].u === B, w.tabs);
         await load(w, B, bugs(row(9, 'Crash', 0), 1));
         ok(alerts(w).length === 3 && alerts(w)[2].text === 'Crash', alerts(w));
@@ -159,30 +164,60 @@ const T = {
         await load(y);
         ok(/says 5/.test(problem(y)), val(y, 'nc_report'));
     },
-    async 'banner: own page only, everywhere after 24h, menu shows it, dismissal sticks'(ok) {
+    async 'banner: every page, not on a challenge, dismissal sticks; menu items'(ok) {
         const w = world({ [P]: posts(two, 2) });
-        await load(w);
-        await load(w, 'https://example.com/b');
-        ok(!banner(w), 'other page, fresh');
-        await load(w, B, bugs('', 0));
-        ok(!banner(w), 'Bugs tab showed a Posts alert');
-        await load(w, P + '&jump=1', posts(two, 2));
-        ok(banner(w), 'own page');
         const m = await load(w);
-        m['Unread alerts: 2']();
-        ok(banner(w), 'menu');
+        ok(Object.keys(m).join() === 'Check now,Settings,Show last report,Reset saved state', Object.keys(m));
+        await load(w, 'https://steamcommunity.com/id/x/');
+        ok(banner(w), 'steam page');
+        await load(w, B, bugs('', 0));
+        ok(banner(w), 'nexus page');
+        await load(w, P, CH);
+        ok(!banner(w), 'challenge page');
+        w.store.nc_alerts = JSON.stringify(alerts(w).slice(1));
         await load(w);
-        ok(!banner(w), 'menu choice leaked to the next page');
-        const set = (ms) => { w.store.nc_alerts = JSON.stringify(alerts(w).map(a => ({ ...a, t: Date.now() - ms }))); };
-        set(23 * 36e5);
-        await load(w);
-        ok(!banner(w), '23h');
-        set(25 * 36e5);
-        await load(w);
-        ok(banner(w), '25h');
+        ok(banner(w) && alerts(w).length === 1, 'one left');
         w.store.nc_alerts = '[]';
         await load(w);
         ok(!banner(w), 'dismissed');
+    },
+    async 'a never-checked tab takes its items as seen, without alerts'(ok) {
+        const w = world({ [P]: posts(two, 2) });
+        delete w.store.nc_seen;
+        await load(w);
+        ok(!alerts(w).length && val(w, 'nc_seen')['vein/207'].posts[2] === 1, w.store);
+        ok(/first check, 2 existing/.test(val(w, 'nc_report').lines.join()), val(w, 'nc_report'));
+    },
+    async 'steam: first check silent, then new comments alert, own ignored, read before Nexus'(ok) {
+        let list = [sc(1, 'Ann', 'hi')];
+        const w = world((u, o) => u === S ? sPage : u === R ? sj(list, list.length) : u === P ? posts(two, 2) : undefined, [P, S]);
+        await load(w);
+        ok(w.reqs.indexOf(S) === 0 && w.reqs.indexOf(R) === 1 && w.reqs.indexOf(P) > 1, w.reqs);
+        ok(alerts(w).length === 2 && !alerts(w).some(a => a.tab === 'Comments'), alerts(w));
+        ok(val(w, 'nc_names')['steam/55'] === 'Mine', w.store);
+        list = [sc(4, 'Me', 'reply', 'badge'), sc(3, 'Me2', 'reply', true), sc(2, 'Bob', 'Crash<br>on load')].concat(list);
+        day(w);
+        await load(w);
+        const c = alerts(w).filter(a => a.tab === 'Comments');
+        ok(c.length === 1 && c[0].who === 'Bob' && c[0].text === 'Crash on load' && c[0].mod === 'Mine' && c[0].url === S, c);
+        ok(c[0].k === 'steam/55/comments/2', c[0].k);
+    },
+    async 'steam: walks 50 at a time while new, warns on count mismatch'(ok) {
+        const all = Array.from({ length: 60 }, (_, i) => sc(100 + i, 'U' + i, 't'));
+        const w = world((u, o) => u === S ? sPage : u === R ? sj(all.slice(+/start=(\d+)/.exec(o.data)[1]).slice(0, 50), 61) : undefined, [S]);
+        w.store.nc_seen = JSON.stringify({ 'steam/55': { comments: {} } });
+        await load(w);
+        ok(alerts(w).length === 60 && w.reqs.filter(u => u === R).length === 2, w.reqs);
+        ok(/Steam says 61/.test(problem(w)), val(w, 'nc_report'));
+        day(w);
+        const k = w.reqs.length;
+        await load(w);
+        ok(w.reqs.slice(k).filter(u => u === R).length === 1, 'walked with nothing new');
+    },
+    async 'steam: missing thread fails loudly; bad list entries are reported'(ok) {
+        const w = world({ [S]: '<title>Steam Workshop</title><body>gone' }, [S, 'https://example.com/x']);
+        await load(w);
+        ok(/comment thread not found/.test(problem(w)) && /Not a mod page/.test(problem(w)) && !val(w, 'nc_lastOk'), val(w, 'nc_report'));
     },
     async 'comment quoting the challenge text is not a challenge'(ok) {
         const w = world({ [P]: posts(li(1, 'A', 'Performing security verification Just a moment'), 1) });
@@ -199,7 +234,7 @@ const T = {
         m['Reset saved state']();
         ok(!alerts(w).length && !val(w, 'nc_seen'), w.store);
         await m['Check now']();
-        ok(alerts(w).length === 2, 'after reset');
+        ok(!alerts(w).length && val(w, 'nc_seen')['vein/207'].posts[1] === 1 && val(w, 'nc_urls').length === 1, 'after reset');
     },
 };
 

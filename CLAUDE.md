@@ -1,8 +1,9 @@
 # Nexus-Check
 
-Userscript (LibreWolf + Violentmonkey): daily check of VitaKaninen's Nexus mods for new posts and bug
-reports. Runs in LibreWolf (user-confirmed menu works and alerts queue); still open (unknown there: whether
-GM_xmlhttpRequest passes Cloudflare; ask for `Show last report`).
+Userscript (LibreWolf + Violentmonkey): daily check of VitaKaninen's Nexus mods (Posts, Bugs) and Steam Workshop
+items (comments). Runs only on steamcommunity.com (user visits it daily) and nexusmods.com (Cloudflare fallback and
+live reads). Mods to check = URL list in Settings (`nc_urls`; defaults are the user's 13 mods as of 2026-12-05).
+Still open: whether GM_xmlhttpRequest passes Cloudflare in LibreWolf (ask for `Show last report`).
 
 Tests: serve this folder (`.claude/launch.json` "tests"), open `/tests/run.html`, expect `DONE 0 failed`.
 `us-log` is synced from HoverZoom: never edit it here.
@@ -15,20 +16,18 @@ Tests: serve this folder (`.claude/launch.json` "tests"), open `/tests/run.html`
 - Own comments are always ignored (user removed the toggle, v0.3.0) and still marked seen.
 - A bug's author is known only from ModBugReplyList; unknown author = alert, never ignore. An own
   reply in someone else's bug still alerts (order of names in that response is unverified).
-- Alerts (user's design, v0.4.0): new items open their mod tab in the background; the banner shows only on that
-  page until dismissed, and on every page once 24h old (`a.t`). Not seen = fallback, so a tab that never opened
-  still surfaces. GM_notification was removed: it never displays for the user. Problems go to `⚠ Show last report`
-  only, never the banner.
+- Alerts (user's design, v0.5.0): a banner on every Steam/Nexus page until dismissed; no background tabs.
+  GM_notification was removed: it never displays for the user. Problems go to `⚠ Show last report` only.
+- A tab never read before (no `nc_seen` entry) takes its existing items as seen, without alerts (no flood on add).
+- Steam targets are read before Nexus, so a Cloudflare block cannot hold them up.
+- Script `@name` stays "Nexus Check": renaming may make Violentmonkey treat the update as a new script (unverified).
 - `MAX_OPENS` stops a pass-but-still-blocked loop of challenge tabs.
 - Never fetch from a challenge page to get around it; the user completes the check, then the live DOM is read.
 
 ## Verified 2026-11-25 (built-in pane, logged out)
 
-**Mod list:** `POST https://api.nexusmods.com/v2/graphql` (no login, no Cloudflare challenge via curl):
-`{ mods(filter:{uploaderId:[{value:"291742193",op:EQUALS}]}, count:50){ totalCount nodes { modId name
-status adultContent game { domainName id } } } }` returns mod 207 / vein / game 8175. Id comes from
-`userByName(name:"VitaKaninen"){memberId}`. The schema has no mod-page comments or bugs (`comment(179693565)`
-= not found; only collection bug reports), so those need the HTML pages.
+**Nexus API** (`api.nexusmods.com/v2/graphql`, no Cloudflare) lists mods but has no mod comments or bugs; no
+longer used (mods come from Settings). Mod name: `#pagetitle h1`, or `meta[property="og:title"]`.
 
 **Posts** (`?tab=posts`): `li.comment#comment-N`, name `.comment-name a`, body `#comment-content-N`
 (`.comment-content-text`), date `time[data-date]` (epoch s). Replies are `li.comment` nested in
@@ -53,6 +52,14 @@ widget XHRs got 403 challenges; one follow-up navigation passed. The user's earl
 while the page was challenged. So passing a check does not guarantee background requests work: read the
 **loaded tab's live DOM** too. Unknown for LibreWolf + `GM_xmlhttpRequest`.
 Sample with bugs (not adult): skyrimspecialedition/mods/51614. Avoid adult mods (login).
+
+**Steam Workshop (verified 2026-12-05, no Cloudflare):** item page `/sharedfiles/filedetails/?id=N` has
+`.commentthread_area#commentthread_PublishedFile_Public_<ownerSteamID>_<N>_area` and `.workshopItemTitle`.
+Comments: `POST /comment/PublishedFile_Public/render/<owner>/<N>/` body `start=S&count=50` → JSON
+`{success, total_count (number), comments_html, timelastpost}`; newest first, flat (no replies). Each comment
+`.commentthread_comment#comment_<id>`, author `.commentthread_author_link` (`/profiles/<id64>` or `/id/<vanity>`),
+text `.commentthread_comment_text`, owner's own marked `.commentthread_workshop_authorbadge`. Comment ids are
+**not** ordered by time: use a seen set. A missing item serves a page without the thread area.
 
 **No email alerts on Nexus (checked 2026-12-05, logged in):** `/settings/notifications` → "My Mods" has New comments,
 New bug reports, New bug report replies (all on), but these are on-site bell notifications only; `/settings/emails` has
