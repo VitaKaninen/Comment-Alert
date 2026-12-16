@@ -274,11 +274,33 @@ const T = {
         ok(w.reqs.includes(R) && w.reqs.includes(R2) && val(w, 'nc_lastOk') > 0, w.reqs);
         ok(w.reqs.filter(u => u === P).length === 1, 'Nexus read twice');
     },
-    async 'discovery: signed out of Steam warns, check still runs'(ok) {
+    async 'signed out of Steam: nothing starts, then the check runs after signing in'(ok) {
+        const ssr = (id) => `<script type="application/json">${JSON.stringify({ route: '/x', loaderData: [JSON.stringify({ steamid: id })] })}</` + 'script>';
+        for (const mark of ["<script>g_steamID = false;</" + 'script>', ssr('0')]) {
+            const w = world({ [P]: posts(two, 2) });
+            const m = await load(w, undefined, '<body>' + mark);
+            ok(!w.reqs.length && !val(w, 'nc_lastTry'), w.reqs);
+            await m['Check now']();
+            ok(!w.reqs.length, 'Check now while signed out');
+            await load(w, undefined, '<body>' + ssr('7656') + '<script>g_steamID = "7656";</' + 'script>');
+            ok(alerts(w).length === 2 && val(w, 'nc_lastOk') > 0, w.store);
+        }
+    },
+    async 'sign-in page in answer to a background request stops the check quietly'(ok) {
         const w = world({ [P]: posts(two, 2) });
-        w.mine = '<title>Sign In</title><body>login';
+        w.mine = '<title>Sign In</title><body><script>g_steamID = false;</' + 'script>';
         await load(w);
-        ok(/not signed in to Steam/.test(problem(w)) && alerts(w).length === 2 && val(w, 'nc_lastOk') > 0, val(w, 'nc_report'));
+        ok(val(w, 'nc_report').status === 'signedout' && !problem(w) && !val(w, 'nc_failUntil') && !val(w, 'nc_run') && w.reqs.length === 1, val(w, 'nc_report'));
+        delete w.mine;
+        w.store.nc_lastTry = '0';
+        await load(w);
+        ok(alerts(w).length === 2 && val(w, 'nc_lastOk') > 0, w.store);
+    },
+    async 'discovery: a changed Workshop page warns, check still runs'(ok) {
+        const w = world({ [P]: posts(two, 2) });
+        w.mine = '<title>Something else</title><body>new layout';
+        await load(w);
+        ok(/Could not list your Steam/.test(problem(w)) && alerts(w).length === 2 && val(w, 'nc_lastOk') > 0, val(w, 'nc_report'));
     },
     async 'comment quoting the challenge text is not a challenge'(ok) {
         const w = world({ [P]: posts(li(1, 'A', 'Performing security verification Just a moment'), 1) });

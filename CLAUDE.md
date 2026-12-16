@@ -29,6 +29,12 @@ Tests: serve this folder (`.claude/launch.json` "tests"), open `/tests/run.html`
   `nc_owners` (own found items = the user's id), item page read only when unknown or when render says `success:false`
   (what a wrong owner gets, verified). A 429 ends all Steam requests of that run; the rest resumes after `nc_failUntil`.
   Closing the tab mid-run is fine: `nc_run` resumes on a page load at least 5 min after the run started.
+- Steam signs the user out several times a day (cause unknown; they suspect the VPN), so no automatic or manual check
+  starts on a signed-out Steam page, and a signed-out answer to a background request stops the run without a failure
+  backoff. Signed out, items with **zero comments have no thread area** and the Workshop list redirects to sign-in.
+  Markers: classic pages `g_steamID = false`; newer pages (`/login`, `/app/N/workshop/`) SSR script
+  `"loaderData":["{\"steamid\":\"0\"`. An unrecognised page counts as signed in, so a markup change cannot silently stop checks.
+- Script never caused the 2026-12 Steam rate limit: 207 requests, 0 refused (user's log, 2026-12-16).
 - Steam targets are read before Nexus, so a Cloudflare block cannot hold them up.
 - Renamed in v0.6.0 (repo, file, `@name` "Nexus Check" → "Comment Alert"): the old install's update URL is dead, so the
   user reinstalls from the new raw URL and removes the old script. Storage keys keep their `nc_` prefix.
@@ -75,7 +81,7 @@ Comments: `POST /comment/PublishedFile_Public/render/<owner>/<N>/` body `start=S
 `{success, total_count (number), comments_html, timelastpost}`; newest first, flat (no replies). Each comment
 `.commentthread_comment#comment_<id>`, author `.commentthread_author_link` (`/profiles/<id64>` or `/id/<vanity>`),
 text `.commentthread_comment_text`, owner's own marked `.commentthread_workshop_authorbadge`. Comment ids are
-**not** ordered by time: use a seen set. A missing item serves a page without the thread area.
+**not** ordered by time: use a seen set. A missing item serves a page without the thread area (so does a signed-out view of an item with no comments).
 
 **No email alerts on Nexus (checked 2026-12-05, logged in):** `/settings/notifications` → "My Mods" has New comments,
 New bug reports, New bug report replies (all on), but these are on-site bell notifications only; `/settings/emails` has

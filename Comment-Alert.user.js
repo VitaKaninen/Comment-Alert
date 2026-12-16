@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Comment Alert
 // @namespace   https://github.com/VitaKaninen
-// @version     0.8.0
+// @version     0.9.0
 // @author      VitaKaninen
 // @description Once a day, checks your Nexus mods and Steam Workshop items for new comments and bug reports and alerts you.
 // @match       *://steamcommunity.com/*
@@ -346,6 +346,7 @@
     class Aborted extends Error {}
     class Blocked extends Error {}
     class Limited extends Error {}
+    class SignedOut extends Error {}
 
     // ---- lock
     async function takeLock() {
@@ -429,7 +430,7 @@
         for (let p = 1; p <= 20; p++) {
             const doc = (await send(ctx, { url: STEAM + '/my/myworkshopfiles/?numperpage=30&p=' + p })).doc;
             const box = doc.querySelector('.workshopBrowseItems');
-            if (!box) throw new Error(p === 1 ? 'not signed in to Steam, or the page changed' : 'page ' + p + ' unexpected');
+            if (!box) throw new Error(p === 1 ? 'the page changed?' : 'page ' + p + ' unexpected');
             const items = box.querySelectorAll('.workshopItem');
             for (const it of items) {
                 const a = it.querySelector('a[href*="filedetails/?id="]');
@@ -465,7 +466,7 @@
         const found = [];
         for (const [what, f] of [['Steam Workshop items', steamMine], ['Nexus mods', nexusMine]]) {
             try { found.push(...await f(ctx)); } catch (e) {
-                if (e instanceof Aborted) throw e;
+                if (e instanceof Aborted || e instanceof SignedOut) throw e;
                 say(ctx, '⚠ Could not list your ' + what + ' (' + e.message + ')');
             }
         }
@@ -496,6 +497,10 @@
     // ---- page recognition
     const squash = (s) => String(s || '').replace(/[\s ]+/g, ' ').trim();
     const parse = (html) => new DOMParser().parseFromString(html, 'text/html');
+
+    // True only when a Steam page says nobody is signed in: the classic pages' g_steamID, or the newer pages' loader data.
+    const steamSignedOut = (doc) => Array.from(doc.scripts).some(s =>
+        /\bg_steamID\s*=\s*false\b|"loaderData":\["\{\\"steamid\\":\\"0\\"/.test(s.textContent));
 
     // True when a document is Cloudflare's check rather than a Nexus page.
     function isChallengeDoc(doc) {
@@ -639,6 +644,7 @@
             if (blocked) throw new Blocked('Cloudflare check');
             if (steam && r.status === 429) { ctx.limited = true; throw new Limited('Steam rate limit'); }
             if (r.status !== 200) throw new Error('HTTP ' + r.status);
+            if (steam && r.doc && steamSignedOut(r.doc)) throw new SignedOut('not signed in to Steam');
             return r;
         } finally {
             if (lg) lg.end(out);
@@ -936,7 +942,7 @@
                     run.todo = run.todo.filter(x => x !== t);
                     saveRun();
                 } catch (e) {
-                    if (e instanceof Aborted) throw e;
+                    if (e instanceof Aborted || e instanceof SignedOut) throw e;
                     if (e instanceof Blocked) {
                         say(ctx, label(t) + ': background request blocked by Cloudflare');
                         blocked = t;
@@ -971,8 +977,8 @@
                 put(K.lastOk, Date.now());
             }
         } catch (e) {
-            status = e instanceof Aborted ? 'aborted' : 'failed';
-            say(ctx, 'Stopped: ' + e.message);
+            status = e instanceof Aborted ? 'aborted' : e instanceof SignedOut ? 'signedout' : 'failed';
+            say(ctx, 'Stopped: ' + e.message + (status === 'signedout' ? '; will check once you are' : ''));
             if (status === 'failed') put(K.failUntil, Date.now() + HOUR);
         } finally {
             if (status !== 'aborted') put(K.report, { t: Date.now(), status, lines: ctx.lines });
@@ -1164,12 +1170,13 @@
 
     // ---- menu
     const SAID = {
-        ok: 'Mod check finished', busy: 'A mod check is already running', aborted: 'Mod check interrupted',
+        ok: 'Mod check finished', signedout: 'Sign in to Steam first, then check again', busy: 'A mod check is already running', aborted: 'Mod check interrupted',
         failed: 'Mod check incomplete – see Show last report', blocked: 'Cloudflare check opened – complete it there'
     };
 
     async function checkNow() {
         if (cfFresh()) return toast('A Cloudflare tab is already open – complete it there');
+        if (signedOutHere()) return toast(SAID.signedout);
         toast('Checking mods… this takes a few minutes');
         toast(SAID[await runCheck({ manual: true })]);
     }
@@ -1203,6 +1210,7 @@
     // ---- start
     const isHtml = document.documentElement instanceof HTMLElement && !!document.body;
     const onNexus = /(^|\.)nexusmods\.com$/.test(location.hostname);
+    const signedOutHere = () => location.hostname === 'steamcommunity.com' && steamSignedOut(document);
     const isChallengeHere = () => onNexus && isChallengeDoc(document);
 
     const due = () => Date.now() - get(K.lastOk, 0) > DAY;
@@ -1229,7 +1237,7 @@
                 return;
             }
         }
-        if (!due() || cfCooling() || Date.now() < get(K.failUntil, 0)) return;
+        if (!due() || signedOutHere() || cfCooling() || Date.now() < get(K.failUntil, 0)) return;
         if (Date.now() - get(K.lastTry, 0) < 5 * MIN) return;
         await sleep(2000);
         if (due() && !cfCooling()) await runCheck({});
