@@ -6,6 +6,7 @@ const rh = (w, o) => `<script>RH.id = '${w}'; RH.in_items = JSON.parse(${JSON.st
 const posts = (lis, count, b = 0, pages = 1) => `<title>Mod</title><body>${nav(count, b)}${rh('CommentContainer', { game_id: 8175, object_id: 207, page_size: 10 })}<div id="comment-container"><h2 id="comment-count" data-comment-count="${count}"></h2>${pager('CommentContainer', pages, 1)}<ol>${lis}</ol></div>`;
 const row = (id, title, n) => `<tr class="mod-issue-row" data-issue-id="${id}"><td><a class="issue-title">${title}</a></td><td class="table-bug-replies">${n}</td></tr>`;
 const bugs = (rows, n) => `<title>Mod</title><body>${nav(2, n)}<div id="tab-modbugs"><select id="status"><option value="-1" selected>All</option></select>${rows ? `<table>${rows}</table>` : 'No issues reported at this time.'}</div>`;
+const LIM = 'too many requests';
 const CH = '<title>Just a moment...</title><body>Performing security verification';
 const P = 'https://www.nexusmods.com/vein/mods/207?tab=posts', B = P.replace('posts', 'bugs');
 const two = li(1, 'XestrangedX', 'Not working.<br>Help', li(2, 'Bea', 'Which version?'));
@@ -37,10 +38,10 @@ async function load(w, url = 'https://steamcommunity.com/', html = '<body>', wai
             const r = o.url.includes('/my/myworkshopfiles/') ? (w.mine === undefined ? MINE([]) : w.mine)
                 : o.url.includes('api.nexusmods') ? (w.api === undefined ? API([]) : w.api)
                 : typeof w.pages === 'function' ? w.pages(o.url, o) : w.pages[o.url];
-            setTimeout(() => r === undefined ? o.onerror() : o.onload({ status: r === CH ? 403 : 200, responseText: r, responseHeaders: '' }), 1);
+            setTimeout(() => r === undefined ? o.onerror() : o.onload({ status: r === CH ? 403 : r === LIM ? 429 : 200, responseText: r, responseHeaders: '' }), 1);
         },
         GM_info: { script: { version: 'test' } }, location: new URL(url), document: doc, confirm: () => true,
-        setTimeout: (f, ms) => setTimeout(f, ms > 10000 ? 1e6 : Math.min(ms, 8)),
+        setTimeout: (f, ms) => setTimeout(f, f.name === 'beat' ? 1e6 : Math.min(ms, 8)),
     };
     new Function(...Object.keys(g), src)(...Object.values(g));
     await new Promise(r => setTimeout(r, wait));
@@ -205,6 +206,7 @@ const T = {
         const c = alerts(w).filter(a => a.tab === 'Comments');
         ok(c.length === 1 && c[0].who === 'Bob' && c[0].text === 'Crash on load' && c[0].mod === 'Mine' && c[0].url === S, c);
         ok(c[0].k === 'steam/55/comments/2', c[0].k);
+        ok(w.reqs.filter(u => u === S).length === 1, 'item page read again');
     },
     async 'steam: walks 50 at a time while new, warns on count mismatch'(ok) {
         const all = Array.from({ length: 60 }, (_, i) => sc(100 + i, 'U' + i, 't'));
@@ -226,7 +228,7 @@ const T = {
     async 'discovery: old mods added silently, a new one alerts, a removed one stays removed'(ok) {
         const page = (id) => `<title>Steam Workshop::N${id}</title><body><div class="commentthread_area" id="commentthread_PublishedFile_Public_7656_${id}_area"></div>`;
         const w = world((u) => {
-            const s = /filedetails\/\?id=(\d+)$/.exec(u), r = /render\/7656\/(\d+)\/$/.exec(u);
+            const s = /filedetails\/\?id=(\d+)$/.exec(u), r = /render\/\d+\/(\d+)\/$/.exec(u);
             return s ? page(s[1]) : r ? sj([sc(r[1] + '1', 'Ann', 'hi ' + r[1])], 1) : u === P ? posts(two, 2) : u === B ? bugs('', 0) : undefined;
         });
         w.mine = MINE([[55, 'Old one']]);
@@ -243,6 +245,34 @@ const T = {
         const c = alerts(w).filter(a => a.tab === 'Comments');
         ok(c.length === 1 && c[0].text === 'hi 56' && c[0].mod === 'New one', c);
         ok(/Added to the list: Steam – New one/.test(val(w, 'nc_report').lines.join()), val(w, 'nc_report'));
+    },
+    async 'steam: own found items skip the item page; a wrong remembered owner is looked up again'(ok) {
+        const mineR = R.replace('7656', '76561198164083348');
+        const w = world((u) => u === S ? sPage : u === R ? sj([sc(1, 'Ann', 'hi')], 1) : u === mineR ? own : undefined, [S]);
+        let own = sj([sc(1, 'Ann', 'hi')], 1);
+        w.mine = MINE([[55, 'Mine']]);
+        await load(w);
+        ok(w.reqs.includes(mineR) && !w.reqs.includes(S) && val(w, 'nc_lastOk') > 0, w.reqs);
+        own = JSON.stringify({ success: false, error: 'This profile is private.' });
+        day(w);
+        await load(w);
+        ok(w.reqs.includes(S) && w.reqs.includes(R) && val(w, 'nc_owners')['steam/55'] === '7656', w.reqs);
+        ok(!problem(w), val(w, 'nc_report'));
+    },
+    async 'steam: 429 stops all Steam requests, Nexus still read, rest resumed later'(ok) {
+        let lim = true;
+        const S2 = S.replace('55', '56'), R2 = R.replace('55', '56');
+        const w = world((u) => u === P ? posts(two, 2) : lim ? LIM : u === S || u === S2 ? sPage.replace('_55_', u === S ? '_55_' : '_56_') : u === R || u === R2 ? sj([], 0) : undefined, [S, S2, P]);
+        await load(w);
+        ok(w.reqs.includes(S) && !w.reqs.includes(S2), w.reqs);
+        ok(alerts(w).length === 2 && /rate limiting/.test(problem(w)) && val(w, 'nc_failUntil') > 0 && !val(w, 'nc_lastOk'), w.store);
+        ok(val(w, 'nc_run').todo.filter(x => x.mod.site === 'steam').length === 2, val(w, 'nc_run'));
+        lim = false;
+        w.store.nc_failUntil = '0';
+        w.store.nc_lastTry = '0';
+        await load(w);
+        ok(w.reqs.includes(R) && w.reqs.includes(R2) && val(w, 'nc_lastOk') > 0, w.reqs);
+        ok(w.reqs.filter(u => u === P).length === 1, 'Nexus read twice');
     },
     async 'discovery: signed out of Steam warns, check still runs'(ok) {
         const w = world({ [P]: posts(two, 2) });

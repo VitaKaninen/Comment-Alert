@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Comment Alert
 // @namespace   https://github.com/VitaKaninen
-// @version     0.7.0
+// @version     0.8.0
 // @author      VitaKaninen
 // @description Once a day, checks your Nexus mods and Steam Workshop items for new comments and bug reports and alerts you.
 // @match       *://steamcommunity.com/*
@@ -312,6 +312,7 @@
     const WIDGETS = SITE + '/Core/Libs/Common/Widgets/';
     const NEXUS_API = 'https://api.nexusmods.com/v2/graphql';
     const MY_NEXUS_ID = '291742193';
+    const MY_STEAM_ID = '76561198164083348';
     const DEFAULT_URLS = ['https://www.nexusmods.com/vein/mods/207'].concat([
         3656521665, 3651729781, 3651697413, 3629509583, 3626828086, 3615100092, 3564369362, 3540196958,
         3527623708, 3527617312, 3521383341, 3297737876
@@ -323,12 +324,13 @@
     const MAX_DETAILS = 10;
     const MAX_OPENS = 2;          // challenge tabs per target per run
     const STEAM_PAGE = 50;
+    const STEAM_GAP = 15000, NEXUS_GAP = 1500;   // ms between requests; must stay well under LOCK_MS
     const VERSION = (typeof GM_info !== 'undefined' && GM_info.script && GM_info.script.version) || '?';
 
     const K = {
         seen: 'nc_seen', deep: 'nc_deep', alerts: 'nc_alerts', lastOk: 'nc_lastOk', lastTry: 'nc_lastTry',
         failUntil: 'nc_failUntil', lock: 'nc_lock', run: 'nc_run', cf: 'nc_cf', names: 'nc_names',
-        gen: 'nc_gen', report: 'nc_report', log: 'nc_log', urls: 'nc_urls', known: 'nc_known'
+        gen: 'nc_gen', report: 'nc_report', log: 'nc_log', urls: 'nc_urls', known: 'nc_known', owners: 'nc_owners'
     };
 
     // ---- storage
@@ -343,6 +345,7 @@
     // Thrown when another tab took over or the state was reset mid-run.
     class Aborted extends Error {}
     class Blocked extends Error {}
+    class Limited extends Error {}
 
     // ---- lock
     async function takeLock() {
@@ -389,6 +392,14 @@
         const n = get(K.names, {});
         const k = keyOf({ mod });
         if (name && n[k] !== name) { n[k] = name; put(K.names, n); }
+    }
+
+    // The Steam id an item's comment thread hangs on; null forgets it.
+    function setOwner(mod, owner) {
+        const o = get(K.owners, {});
+        const k = keyOf({ mod });
+        if (owner) o[k] = owner; else delete o[k];
+        put(K.owners, o);
     }
 
     // Every tab to read, Steam first (no Cloudflare there, so a Nexus block cannot hold it up).
@@ -468,6 +479,7 @@
         for (const f of found) {
             const key = keyOf({ mod: f.mod });
             setName(f.mod, f.name);
+            if (f.mod.site === 'steam' && !get(K.owners, {})[key]) setOwner(f.mod, MY_STEAM_ID);
             if (k.has(key)) continue;
             k.add(key);
             if (have.has(key)) continue;
@@ -601,15 +613,19 @@
         });
     }
 
-    let lastReq = 0;
+    const lastReq = {};
 
     // One logged request, paced, with the lock kept alive; throws Blocked on a Cloudflare check.
     async function send(ctx, opts) {
         keepLock(ctx.gen);
-        const wait = lastReq + 1500 - Date.now();
+        const steam = opts.url.startsWith(STEAM);
+        if (steam && ctx.limited) throw new Limited('Steam rate limit');
+        const gap = steam ? STEAM_GAP : NEXUS_GAP;
+        const wait = (lastReq[gap] || 0) + gap - Date.now();
         if (wait > 0) await sleep(wait);
-        lastReq = Date.now();
-        const lg = usLog.start('check', { host: opts.url, pace: 'v' + VERSION + ' g1500' });
+        keepLock(ctx.gen);
+        lastReq[gap] = Date.now();
+        const lg = usLog.start('check', { host: opts.url, pace: 'v' + VERSION + ' g' + gap });
         const q = lg && lg.req();
         let out = 'error';
         try {
@@ -621,6 +637,7 @@
             if (q) q.done({ status: r.status, limited: blocked || r.status === 429, signal: blocked ? 'soft' : 'hard', retryAfter: usLog.retryAfterOf(r.headers) });
             out = blocked || r.status === 429 ? 'limited' : 'done';
             if (blocked) throw new Blocked('Cloudflare check');
+            if (steam && r.status === 429) { ctx.limited = true; throw new Limited('Steam rate limit'); }
             if (r.status !== 200) throw new Error('HTTP ' + r.status);
             return r;
         } finally {
@@ -787,14 +804,21 @@
     }
 
     // ---- reading one Steam item
-    // The item page gives the thread's owner and title; the comments come 50 at a time as JSON, newest first.
-    async function readSteam(ctx, t) {
+    // The thread's owner, from the item page (which also gives the title).
+    async function steamOwner(ctx, t) {
         const page = (await send(ctx, { url: urlOf(t) })).doc;
         const area = page.querySelector('.commentthread_area[id^="commentthread_PublishedFile_Public_"]');
         const m = area && /_Public_(\d+)_\d+_area$/.exec(area.id);
         if (!m) throw new Error('comment thread not found (item hidden or removed, or layout changed?)');
-        const owner = m[1];
         setName(t.mod, squash((page.querySelector('.workshopItemTitle') || {}).textContent));
+        setOwner(t.mod, m[1]);
+        return m[1];
+    }
+
+    // Comments come 50 at a time as JSON, newest first. The item page is read only when the owner is not known yet.
+    async function readSteam(ctx, t) {
+        const cached = get(K.owners, {})[keyOf(t)];
+        const owner = cached || await steamOwner(ctx, t);
         const first = firstTime(t);
         const seen = Object.assign({}, seenOf(t));
         const deep = isDeep(t);
@@ -809,6 +833,10 @@
                     headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8', 'X-Requested-With': 'XMLHttpRequest' }
                 });
                 const j = JSON.parse(r.text);
+                if (cached && start === 0 && j && j.success === false) {
+                    setOwner(t.mod, null);
+                    return readSteam(ctx, t);
+                }
                 if (!j || !j.success || typeof j.comments_html !== 'string' || typeof j.total_count !== 'number') throw new Error('unexpected reply');
                 total = j.total_count;
                 items = parseSteam(parse(j.comments_html), owner);
@@ -874,7 +902,7 @@
     // Reads every remaining tab; opts.live lets the loaded Nexus page stand in for its own request.
     async function runCheck(opts) {
         if (!await takeLock()) return 'busy';
-        const ctx = { gen: get(K.gen, 0), lines: [], bugs: {}, details: 0, noDetail: false };
+        const ctx = { gen: get(K.gen, 0), lines: [], bugs: {}, details: 0, noDetail: false, limited: false };
         let status = 'ok';
         put(K.lastTry, Date.now());
         try {
@@ -893,6 +921,7 @@
             let blocked = null, failed = false;
             for (const t of order) {
                 const live = opts.live && matchesHere(t) && !isChallengeDoc(document);
+                if (ctx.limited && t.mod.site === 'steam') { failed = true; continue; }
                 try {
                     if (t.mod.site === 'steam') {
                         await readSteam(ctx, t);
@@ -914,6 +943,10 @@
                         break;
                     }
                     failed = true;
+                    if (e instanceof Limited) {
+                        say(ctx, '⚠ Steam is rate limiting; the remaining Steam items will be read in an hour');
+                        continue;
+                    }
                     const why = 'could not be read (' + e.message + ')';
                     if (/^(network error|timed out)$/.test(e.message)) say(ctx, label(t) + ': ' + why);
                     else warn(ctx, t, why);
@@ -1137,14 +1170,14 @@
 
     async function checkNow() {
         if (cfFresh()) return toast('A Cloudflare tab is already open – complete it there');
-        toast('Checking mods…');
+        toast('Checking mods… this takes a few minutes');
         toast(SAID[await runCheck({ manual: true })]);
     }
 
     function resetState() {
         if (!confirm('Comment Alert: forget all seen comments and alerts? The mod list is kept. The next check takes every existing comment as seen.')) return;
         put(K.gen, get(K.gen, 0) + 1);
-        for (const k of ['seen', 'deep', 'alerts', 'lastOk', 'lastTry', 'failUntil', 'lock', 'run', 'cf', 'names', 'report']) del(K[k]);
+        for (const k of ['seen', 'deep', 'alerts', 'lastOk', 'lastTry', 'failUntil', 'lock', 'run', 'cf', 'names', 'owners', 'report']) del(K[k]);
         render();
         toast('Saved state cleared');
     }

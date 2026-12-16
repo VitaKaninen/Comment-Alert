@@ -24,6 +24,11 @@ Tests: serve this folder (`.claude/launch.json` "tests"), open `/tests/run.html`
   (signed-in; only the user's account is ever signed in), Nexus from the API by uploader id. `nc_known` holds every id
   ever found, so a mod the user removed is not re-added. Very first look (`nc_known` unset) = old mods, baseline;
   later finds get an empty `nc_seen` entry so their existing comments alert. A failed lookup warns, the check goes on.
+- Pace (user was rate limited by Steam 2026-12, perhaps from ctrl-clicking 10 links, not this script): `STEAM_GAP` 15 s,
+  Nexus 1.5 s; keep gap + 30 s timeout under `LOCK_MS`. One request per Steam item: the owner id is remembered in
+  `nc_owners` (own found items = the user's id), item page read only when unknown or when render says `success:false`
+  (what a wrong owner gets, verified). A 429 ends all Steam requests of that run; the rest resumes after `nc_failUntil`.
+  Closing the tab mid-run is fine: `nc_run` resumes on a page load at least 5 min after the run started.
 - Steam targets are read before Nexus, so a Cloudflare block cannot hold them up.
 - Renamed in v0.6.0 (repo, file, `@name` "Nexus Check" → "Comment Alert"): the old install's update URL is dead, so the
   user reinstalls from the new raw URL and removes the old script. Storage keys keep their `nc_` prefix.
