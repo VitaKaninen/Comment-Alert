@@ -108,3 +108,13 @@ subframe's `bridge.ids`, so its realm is undefined and `setupContentInvoker`'s `
 frame has only content-mode scripts) is called. The rejection also skips the popup auto-close. No error on
 example.com (user). Fix in v0.2.0, not yet confirmed by the user (do not restore `@noframes`):
 no `@noframes`, keep `@inject-into content`, and return at the top if `window !== window.top`.
+
+## Next work (handoff 2026-12-18)
+- Shipped this session: v0.5.0–v0.9.0 (Steam Workshop comments, URL list in Settings, rename to Comment Alert, auto-add
+  new mods, 15 s Steam pace + 429 stop, no check while signed out of Steam). Tests: 23 pass. User is on ≥0.7.0 in LibreWolf.
+- Requested, not built: the "vita" mention check (see "Steam notifications page" above). Last question to the user:
+  option 1 (search notification texts only) or 2 (also read the thread's first page when a new comment's text is cut at
+  128 chars before any "vita"); recommended 2. **Unanswered.** User's last word: if it is unclear, they will wait until
+  they have unread "+N" notifications and ask for the page to be looked at then: confirm that a "+N" thread has N+1
+  notifications in `data-notifications` (all were read during the 2026-12-17 look, so no "+N" was on screen).
+- Unconfirmed in the user's browser: v0.8.0/v0.9.0 behaviour (pace, signed-out wait).
