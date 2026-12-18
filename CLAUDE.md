@@ -87,9 +87,12 @@ text `.commentthread_comment_text`, owner's own marked `.commentthread_workshop_
 `#application_config[data-notifications]` JSON → `.notifications[]` (~1030 kept), `notification_type` 3 = comment on a
 subscribed thread; `JSON.parse(body_data)`: `type` "5" = Workshop item thread ("7" = other, 6 seen), `owner_steam_id`,
 `forum_id` (= the item id: `/comment/PublishedFile_Public/render/<owner_steam_id>/<forum_id>/` works),
-`last_post`, `text` (newest comment only), `json_data.title`. No "+N" count anywhere on that page. Comments carry
-`[data-timestamp]`. User's wish (not built yet): alert when a new comment on any subscribed thread contains "vita"
-(case-insensitive, replies to them, often misspelt name); first page of comments only (they check several times a day).
+`last_post` (= that comment's time), `text`, `json_data.title`. **One notification per comment** (others' comments
+only), so the hidden "+N" comments are all in the data: the page just shows the newest per thread. `text` is cut at
+128 characters (370 of 1029 were). Verified by matching every comment of 2 threads to a notification by time.
+Thread comments: `[data-timestamp]` on each. User's wish (not built yet): alert when a new comment on a subscribed
+thread contains "vita" anywhere, case-insensitive (replies to them, name often misspelt). User's plan was to read only
+threads with "+N", first page only; the data makes thread reads unnecessary except for cut texts.
 A one-off scan of 40 threads at 3 s spacing got 40/40 OK.
 
 **No email alerts on Nexus (checked 2026-12-05, logged in):** `/settings/notifications` → "My Mods" has New comments,
