@@ -18,7 +18,7 @@ const sPage = '<title>Steam Workshop::Mine</title><body><div class="workshopItem
 const sc = (id, who, text, own) => `<div class="commentthread_comment" id="comment_${id}"><a class="commentthread_author_link" href="https://steamcommunity.com/profiles/${own ? 7656 : 1}"><bdi>${who}</bdi></a>${own === 'badge' ? '<span class="commentthread_workshop_authorbadge"> [author]</span>' : ''}<div class="commentthread_comment_text">${text}</div></div>`;
 const sj = (list, total) => JSON.stringify({ success: true, total_count: total, comments_html: list.join('') });
 const MINE = (items) => `<body><div class="workshopBrowsePagingInfo">Showing 1-${items.length} of ${items.length} entries</div><div class="workshopBrowseItems">${items.map(([id, t]) => `<div class="workshopItem"><a href="https://steamcommunity.com/sharedfiles/filedetails/?id=${id}&searchtext="><div class="workshopItemTitle">${t}</div></a></div>`).join('')}</div>`;
-const NOTE = (id, ts, text, owner = '111', type = '5') => ({ notification_id: String(id), notification_type: 3, timestamp: ts, read: 0, body_data: JSON.stringify({ owner_steam_id: owner, forum_id: '9' + id, type, text, json_data: { title: 'Thread ' + id } }) });
+const NOTE = (id, ts, text, owner = '111', type = '5', read = 0) => ({ notification_id: String(id), notification_type: 3, timestamp: ts, read, body_data: JSON.stringify({ owner_steam_id: owner, forum_id: '9' + id, type, text, json_data: { title: 'Thread ' + id } }) });
 const NOTES = (list) => `<body><div id="application_config" data-notifications="${JSON.stringify({ notifications: list, unread_count: 0 }).replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"></div>`;
 const API = (mods) => JSON.stringify({ data: { mods: { totalCount: mods.length, nodes: mods.map(([id, name]) => ({ modId: id, name, status: 'published', game: { domainName: 'vein' } })) } } });
 
@@ -305,12 +305,14 @@ const T = {
         await load(w);
         ok(/Could not list your Steam/.test(problem(w)) && alerts(w).length === 2 && val(w, 'nc_lastOk') > 0, val(w, 'nc_report'));
     },
-    async 'mentions: first read sets the start, then new comments naming vita alert once'(ok) {
+    async 'mentions: first read alerts only unread ones, then new comments naming vita alert once'(ok) {
         const w = world({ [P]: posts('', 0) });
-        w.notes = NOTES([NOTE(1, 100, 'thanks Vita')]);
+        const old = [NOTE(1, 100, 'thanks Vita', '111', '5', 1), NOTE(7, 50, 'hi vita')];
+        w.notes = NOTES(old);
         await load(w);
-        ok(!alerts(w).length && val(w, 'nc_mentions') === 100, w.store);
-        w.notes = NOTES([NOTE(1, 100, 'thanks Vita'), NOTE(2, 200, '@VITAkanin fixed?'), NOTE(3, 210, 'no name here'),
+        ok(alerts(w).length === 1 && alerts(w)[0].k === 'mention/7' && val(w, 'nc_mentions') === 100, w.store);
+        w.store.nc_alerts = '[]';
+        w.notes = NOTES([...old, NOTE(2, 200, '@VITAkanin fixed?'), NOTE(3, 210, 'no name here'),
             NOTE(4, 220, 'vita on own item', '76561198164083348'), NOTE(5, 230, 'ask vitaK', '222', '7'),
             { notification_id: '6', notification_type: 10, timestamp: 300, body_data: '{}' }]);
         day(w);
@@ -325,6 +327,18 @@ const T = {
         day(w);
         await load(w);
         ok(/Steam mentions: could not/.test(problem(w)) && val(w, 'nc_lastOk') > Date.now() - 6e4, val(w, 'nc_report'));
+    },
+    async 'mentions: opening the notifications page checks it at once, with no request'(ok) {
+        const w = world({});
+        w.store.nc_lastOk = String(Date.now());
+        w.store.nc_mentions = '100';
+        const N = 'https://steamcommunity.com/profiles/76561198164083348/notifications';
+        await load(w, N, NOTES([NOTE(1, 100, 'vita old'), NOTE(2, 150, 'thanks VITA'), NOTE(3, 160, 'nothing')]));
+        ok(alerts(w).length === 1 && alerts(w)[0].k === 'mention/2' && banner(w) && !w.reqs.length && val(w, 'nc_mentions') === 160, w);
+        await load(w, N, NOTES([NOTE(2, 150, 'thanks VITA')]));
+        ok(alerts(w).length === 1 && val(w, 'nc_mentions') === 160, alerts(w));
+        await load(w, N, '<body><script>g_steamID = false;</' + 'script>' + NOTES([NOTE(4, 170, 'vita')]).slice(6));
+        ok(alerts(w).length === 1, 'signed out');
     },
     async 'comment quoting the challenge text is not a challenge'(ok) {
         const w = world({ [P]: posts(li(1, 'A', 'Performing security verification Just a moment'), 1) });

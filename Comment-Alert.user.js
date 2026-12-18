@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Comment Alert
 // @namespace   https://github.com/VitaKaninen
-// @version     0.10.0
+// @version     0.11.0
 // @author      VitaKaninen
 // @description Once a day, checks your Nexus mods and Steam Workshop items for new comments and bug reports and alerts you.
 // @match       *://steamcommunity.com/*
@@ -871,13 +871,14 @@
     }
 
     // ---- mentions in Steam threads you follow
-    // New comments (after `since`) naming you in others' threads; Steam keeps one notification per comment, text cut at 128.
+    // New comments (after `since`; with no `since`, the unread ones) naming you in others' threads; text cut at 128.
     function mentionsIn(list, since) {
         const out = [];
-        let top = since;
+        let top = since || 0;
         for (const n of list) {
-            if (n.notification_type !== 3 || !(n.timestamp > since)) continue;
-            top = Math.max(top, n.timestamp);
+            if (n.notification_type !== 3) continue;
+            top = Math.max(top, n.timestamp || 0);
+            if (since == null ? n.read : !(n.timestamp > since)) continue;
             let b;
             try { b = JSON.parse(n.body_data); } catch (_) { continue; }
             if (!b || b.owner_steam_id === MY_STEAM_ID || !/vita/i.test(b.text || '')) continue;
@@ -891,19 +892,28 @@
         return { alerts: out, top };
     }
 
-    // Reads the notifications page; the first read only sets the starting point.
-    async function readMentions(ctx) {
-        const doc = (await send(ctx, { url: STEAM + '/profiles/' + MY_STEAM_ID + '/notifications' })).doc;
+    // Queues the mentions in a notifications page's data and moves the starting point; returns how many.
+    function takeMentions(doc) {
         const cfg = doc.querySelector('#application_config');
         let list;
         try { list = JSON.parse(cfg.getAttribute('data-notifications')).notifications; } catch (_) { list = null; }
         if (!Array.isArray(list)) throw new Error('notifications not found (layout changed?)');
+        const got = mentionsIn(list, get(K.mentions, null));
+        if (got.alerts.length) addAlerts(got.alerts);
+        put(K.mentions, Math.max(got.top, get(K.mentions, 0)));
+        return got.alerts.length;
+    }
+
+    async function readMentions(ctx) {
+        const doc = (await send(ctx, { url: STEAM + '/profiles/' + MY_STEAM_ID + '/notifications' })).doc;
         keepLock(ctx.gen);
-        const since = get(K.mentions, null);
-        const got = mentionsIn(list, since == null ? 0 : since);
-        if (since != null && got.alerts.length) addAlerts(got.alerts);
-        put(K.mentions, got.top);
-        say(ctx, 'Steam mentions: ' + (since == null ? 'first check, starting from now' : got.alerts.length + ' new'));
+        say(ctx, 'Steam mentions: ' + takeMentions(doc) + ' new');
+    }
+
+    // On the notifications page the user opened: checks what is on screen at once, no request.
+    function liveMentions() {
+        if (location.hostname !== 'steamcommunity.com' || !/\/notifications\/?$/.test(location.pathname) || signedOutHere()) return;
+        try { takeMentions(document); } catch (e) { toast('Comment Alert: ' + e.message); }
     }
 
     // ---- Cloudflare
@@ -1266,6 +1276,7 @@
         if (get('nc_mods') !== undefined) del('nc_mods');
         const old = get(K.alerts, []);
         if (old.some(a => a.warn)) put(K.alerts, old.filter(a => !a.warn));
+        liveMentions();
         render();
         GM_addValueChangeListener(K.report, (n, a, b, remote) => { if (remote) buildMenu(); });
         GM_addValueChangeListener(K.alerts, (n, a, b, remote) => { if (remote) render(); });

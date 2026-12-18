@@ -36,10 +36,13 @@ Tests: serve this folder (`.claude/launch.json` "tests"), open `/tests/run.html`
   `"loaderData":["{\"steamid\":\"0\"`. An unrecognised page counts as signed in, so a markup change cannot silently stop checks.
 - Script never caused the 2026-12 Steam rate limit: 207 requests, 0 refused (user's log, 2026-12-16).
 - Steam targets are read before Nexus, so a Cloudflare block cannot hold them up.
-- Mentions (v0.10.0, user chose texts only, 2026-12-18): once per run, before the targets, one request for the
-  notifications page; alert on each type-3 notification newer than `nc_mentions` (max timestamp read) whose text
-  matches /vita/i, skipping threads on the user's own items (the item check alerts those). First read = starting point,
-  no alerts. A failure warns, never fails the run (watermark stays, next run catches up). Fetching the page does not
+- Mentions (user, 2026-12-18: texts only, 128 chars is enough): alert on each type-3 notification newer than
+  `nc_mentions` (max timestamp read) whose text matches /vita/i, skipping threads on the user's own items (the item
+  check alerts those). First read ever = only the unread (`read: 0`) ones alert. Read at two moments: (1) **at once
+  from the live DOM whenever the user opens a `/notifications` page** (v0.11.0, user: "things on the screen in front of
+  me"), no request, no lock, not when signed out; (2) once per daily run, before the targets, one request (my
+  assumption, not asked: catches mentions on days the page is not opened). A failure warns, never fails the run
+  (watermark stays, next run catches up). If the page turns out to be reached by in-page navigation, (1) needs a URL watcher. Fetching the page does not
   mark notifications read (verified 2026-12-18). Non-Workshop threads link to the notifications page (thread URL unknown).
 - Renamed in v0.6.0 (repo, file, `@name` "Nexus Check" → "Comment Alert"): the old install's update URL is dead, so the
   user reinstalls from the new raw URL and removes the old script. Storage keys keep their `nc_` prefix.
@@ -119,5 +122,5 @@ no `@noframes`, keep `@inject-into content`, and return at the top if `window !=
 
 ## Next work (handoff 2026-12-18)
 - Shipped this session: v0.5.0–v0.9.0 (Steam Workshop comments, URL list in Settings, rename to Comment Alert, auto-add
-  new mods, 15 s Steam pace + 429 stop, no check while signed out of Steam). Tests: 24 pass. User is on ≥0.7.0 in LibreWolf.
-- Unconfirmed in the user's browser: v0.8.0/v0.9.0 behaviour (pace, signed-out wait), v0.10.0 mention alerts.
+  new mods, 15 s Steam pace + 429 stop, no check while signed out of Steam). Tests: 25 pass. User is on ≥0.7.0 in LibreWolf.
+- Unconfirmed in the user's browser: v0.8.0/v0.9.0 behaviour (pace, signed-out wait), v0.10.0/v0.11.0 mention alerts.
