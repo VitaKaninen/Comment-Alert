@@ -83,6 +83,15 @@ Comments: `POST /comment/PublishedFile_Public/render/<owner>/<N>/` body `start=S
 text `.commentthread_comment_text`, owner's own marked `.commentthread_workshop_authorbadge`. Comment ids are
 **not** ordered by time: use a seen set. A missing item serves a page without the thread area (so does a signed-out view of an item with no comments).
 
+**Steam notifications page** (`/profiles/<id>/notifications`, verified 2026-12-17, signed in): all data is in
+`#application_config[data-notifications]` JSON → `.notifications[]` (~1030 kept), `notification_type` 3 = comment on a
+subscribed thread; `JSON.parse(body_data)`: `type` "5" = Workshop item thread ("7" = other, 6 seen), `owner_steam_id`,
+`forum_id` (= the item id: `/comment/PublishedFile_Public/render/<owner_steam_id>/<forum_id>/` works),
+`last_post`, `text` (newest comment only), `json_data.title`. No "+N" count anywhere on that page. Comments carry
+`[data-timestamp]`. User's wish (not built yet): alert when a new comment on any subscribed thread contains "vita"
+(case-insensitive, replies to them, often misspelt name); first page of comments only (they check several times a day).
+A one-off scan of 40 threads at 3 s spacing got 40/40 OK.
+
 **No email alerts on Nexus (checked 2026-12-05, logged in):** `/settings/notifications` → "My Mods" has New comments,
 New bug reports, New bug report replies (all on), but these are on-site bell notifications only; `/settings/emails` has
 just "Receive promotional emails". Untested idea: the bell's own feed might replace crawling the mod tabs.
