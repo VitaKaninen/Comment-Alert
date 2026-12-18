@@ -90,6 +90,9 @@ subscribed thread; `JSON.parse(body_data)`: `type` "5" = Workshop item thread ("
 `last_post` (= that comment's time), `text`, `json_data.title`. **One notification per comment** (others' comments
 only), so the hidden "+N" comments are all in the data: the page just shows the newest per thread. `text` is cut at
 128 characters (370 of 1029 were). Verified by matching every comment of 2 threads to a notification by time.
+**"+N" confirmed 2026-12-18 (Chrome):** a row showing "+1" had 2 notifications for its thread in the data (both
+`read: 0`); top-level `unread_count` 8 = 8 notifications with `read: 0` (7 rows + 1 hidden). `read` is 0/1, `viewed` a
+time. 3 of the 8 unread texts were cut at 128.
 Thread comments: `[data-timestamp]` on each. User's wish (not built yet): alert when a new comment on a subscribed
 thread contains "vita" anywhere, case-insensitive (replies to them, name often misspelt). User's plan was to read only
 threads with "+N", first page only; the data makes thread reads unnecessary except for cut texts.
@@ -114,7 +117,6 @@ no `@noframes`, keep `@inject-into content`, and return at the top if `window !=
   new mods, 15 s Steam pace + 429 stop, no check while signed out of Steam). Tests: 23 pass. User is on ≥0.7.0 in LibreWolf.
 - Requested, not built: the "vita" mention check (see "Steam notifications page" above). Last question to the user:
   option 1 (search notification texts only) or 2 (also read the thread's first page when a new comment's text is cut at
-  128 chars before any "vita"); recommended 2. **Unanswered.** User's last word: if it is unclear, they will wait until
-  they have unread "+N" notifications and ask for the page to be looked at then: confirm that a "+N" thread has N+1
-  notifications in `data-notifications` (all were read during the 2026-12-17 look, so no "+N" was on screen).
+  128 chars before any "vita"); recommended 2. **Unanswered.** The "+N" check the user wanted first is done (2026-12-18,
+  see "Steam notifications page"): the data holds every hidden comment.
 - Unconfirmed in the user's browser: v0.8.0/v0.9.0 behaviour (pace, signed-out wait).
