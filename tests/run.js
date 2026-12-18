@@ -18,6 +18,8 @@ const sPage = '<title>Steam Workshop::Mine</title><body><div class="workshopItem
 const sc = (id, who, text, own) => `<div class="commentthread_comment" id="comment_${id}"><a class="commentthread_author_link" href="https://steamcommunity.com/profiles/${own ? 7656 : 1}"><bdi>${who}</bdi></a>${own === 'badge' ? '<span class="commentthread_workshop_authorbadge"> [author]</span>' : ''}<div class="commentthread_comment_text">${text}</div></div>`;
 const sj = (list, total) => JSON.stringify({ success: true, total_count: total, comments_html: list.join('') });
 const MINE = (items) => `<body><div class="workshopBrowsePagingInfo">Showing 1-${items.length} of ${items.length} entries</div><div class="workshopBrowseItems">${items.map(([id, t]) => `<div class="workshopItem"><a href="https://steamcommunity.com/sharedfiles/filedetails/?id=${id}&searchtext="><div class="workshopItemTitle">${t}</div></a></div>`).join('')}</div>`;
+const NOTE = (id, ts, text, owner = '111', type = '5') => ({ notification_id: String(id), notification_type: 3, timestamp: ts, read: 0, body_data: JSON.stringify({ owner_steam_id: owner, forum_id: '9' + id, type, text, json_data: { title: 'Thread ' + id } }) });
+const NOTES = (list) => `<body><div id="application_config" data-notifications="${JSON.stringify({ notifications: list, unread_count: 0 }).replace(/&/g, '&amp;').replace(/"/g, '&quot;')}"></div>`;
 const API = (mods) => JSON.stringify({ data: { mods: { totalCount: mods.length, nodes: mods.map(([id, name]) => ({ modId: id, name, status: 'published', game: { domainName: 'vein' } })) } } });
 
 let src;
@@ -36,6 +38,7 @@ async function load(w, url = 'https://steamcommunity.com/', html = '<body>', wai
         GM_xmlhttpRequest: (o) => {
             w.reqs.push(o.url);
             const r = o.url.includes('/my/myworkshopfiles/') ? (w.mine === undefined ? MINE([]) : w.mine)
+                : o.url.endsWith('/notifications') ? (w.notes === undefined ? NOTES([]) : w.notes)
                 : o.url.includes('api.nexusmods') ? (w.api === undefined ? API([]) : w.api)
                 : typeof w.pages === 'function' ? w.pages(o.url, o) : w.pages[o.url];
             setTimeout(() => r === undefined ? o.onerror() : o.onload({ status: r === CH ? 403 : r === LIM ? 429 : 200, responseText: r, responseHeaders: '' }), 1);
@@ -301,6 +304,27 @@ const T = {
         w.mine = '<title>Something else</title><body>new layout';
         await load(w);
         ok(/Could not list your Steam/.test(problem(w)) && alerts(w).length === 2 && val(w, 'nc_lastOk') > 0, val(w, 'nc_report'));
+    },
+    async 'mentions: first read sets the start, then new comments naming vita alert once'(ok) {
+        const w = world({ [P]: posts('', 0) });
+        w.notes = NOTES([NOTE(1, 100, 'thanks Vita')]);
+        await load(w);
+        ok(!alerts(w).length && val(w, 'nc_mentions') === 100, w.store);
+        w.notes = NOTES([NOTE(1, 100, 'thanks Vita'), NOTE(2, 200, '@VITAkanin fixed?'), NOTE(3, 210, 'no name here'),
+            NOTE(4, 220, 'vita on own item', '76561198164083348'), NOTE(5, 230, 'ask vitaK', '222', '7'),
+            { notification_id: '6', notification_type: 10, timestamp: 300, body_data: '{}' }]);
+        day(w);
+        await load(w);
+        const a = alerts(w);
+        ok(a.length === 2 && a[0].k === 'mention/2' && a[0].mod === 'Thread 2' && a[0].url.endsWith('?id=92') && a[1].url.endsWith('/notifications'), a);
+        ok(val(w, 'nc_mentions') === 230, val(w, 'nc_mentions'));
+        day(w);
+        await load(w);
+        ok(alerts(w).length === 2, 'repeated');
+        w.notes = '<body>changed';
+        day(w);
+        await load(w);
+        ok(/Steam mentions: could not/.test(problem(w)) && val(w, 'nc_lastOk') > Date.now() - 6e4, val(w, 'nc_report'));
     },
     async 'comment quoting the challenge text is not a challenge'(ok) {
         const w = world({ [P]: posts(li(1, 'A', 'Performing security verification Just a moment'), 1) });

@@ -36,6 +36,11 @@ Tests: serve this folder (`.claude/launch.json` "tests"), open `/tests/run.html`
   `"loaderData":["{\"steamid\":\"0\"`. An unrecognised page counts as signed in, so a markup change cannot silently stop checks.
 - Script never caused the 2026-12 Steam rate limit: 207 requests, 0 refused (user's log, 2026-12-16).
 - Steam targets are read before Nexus, so a Cloudflare block cannot hold them up.
+- Mentions (v0.10.0, user chose texts only, 2026-12-18): once per run, before the targets, one request for the
+  notifications page; alert on each type-3 notification newer than `nc_mentions` (max timestamp read) whose text
+  matches /vita/i, skipping threads on the user's own items (the item check alerts those). First read = starting point,
+  no alerts. A failure warns, never fails the run (watermark stays, next run catches up). Fetching the page does not
+  mark notifications read (verified 2026-12-18). Non-Workshop threads link to the notifications page (thread URL unknown).
 - Renamed in v0.6.0 (repo, file, `@name` "Nexus Check" → "Comment Alert"): the old install's update URL is dead, so the
   user reinstalls from the new raw URL and removes the old script. Storage keys keep their `nc_` prefix.
 - `MAX_OPENS` stops a pass-but-still-blocked loop of challenge tabs.
@@ -94,8 +99,8 @@ only), so the hidden "+N" comments are all in the data: the page just shows the 
 `read: 0`); top-level `unread_count` 8 = 8 notifications with `read: 0` (7 rows + 1 hidden). `read` is 0/1, `viewed` a
 time. 3 of the 8 unread texts were cut at 128.
 Thread comments: `[data-timestamp]` on each. User's wish (not built yet): alert when a new comment on a subscribed
-thread contains "vita" anywhere, case-insensitive (replies to them, name often misspelt). User's plan was to read only
-threads with "+N", first page only; the data makes thread reads unnecessary except for cut texts.
+thread contains "vita" anywhere, case-insensitive (replies to them, name often misspelt): built in v0.10.0 (see Rules).
+`account_id` = the commenter's 32-bit id (no name in the data).
 A one-off scan of 40 threads at 3 s spacing got 40/40 OK.
 
 **No email alerts on Nexus (checked 2026-12-05, logged in):** `/settings/notifications` → "My Mods" has New comments,
@@ -114,9 +119,5 @@ no `@noframes`, keep `@inject-into content`, and return at the top if `window !=
 
 ## Next work (handoff 2026-12-18)
 - Shipped this session: v0.5.0–v0.9.0 (Steam Workshop comments, URL list in Settings, rename to Comment Alert, auto-add
-  new mods, 15 s Steam pace + 429 stop, no check while signed out of Steam). Tests: 23 pass. User is on ≥0.7.0 in LibreWolf.
-- Requested, not built: the "vita" mention check (see "Steam notifications page" above). Last question to the user:
-  option 1 (search notification texts only) or 2 (also read the thread's first page when a new comment's text is cut at
-  128 chars before any "vita"); recommended 2. **Unanswered.** The "+N" check the user wanted first is done (2026-12-18,
-  see "Steam notifications page"): the data holds every hidden comment.
-- Unconfirmed in the user's browser: v0.8.0/v0.9.0 behaviour (pace, signed-out wait).
+  new mods, 15 s Steam pace + 429 stop, no check while signed out of Steam). Tests: 24 pass. User is on ≥0.7.0 in LibreWolf.
+- Unconfirmed in the user's browser: v0.8.0/v0.9.0 behaviour (pace, signed-out wait), v0.10.0 mention alerts.

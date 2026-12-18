@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name        Comment Alert
 // @namespace   https://github.com/VitaKaninen
-// @version     0.9.0
+// @version     0.10.0
 // @author      VitaKaninen
 // @description Once a day, checks your Nexus mods and Steam Workshop items for new comments and bug reports and alerts you.
 // @match       *://steamcommunity.com/*
@@ -330,7 +330,8 @@
     const K = {
         seen: 'nc_seen', deep: 'nc_deep', alerts: 'nc_alerts', lastOk: 'nc_lastOk', lastTry: 'nc_lastTry',
         failUntil: 'nc_failUntil', lock: 'nc_lock', run: 'nc_run', cf: 'nc_cf', names: 'nc_names',
-        gen: 'nc_gen', report: 'nc_report', log: 'nc_log', urls: 'nc_urls', known: 'nc_known', owners: 'nc_owners'
+        gen: 'nc_gen', report: 'nc_report', log: 'nc_log', urls: 'nc_urls', known: 'nc_known', owners: 'nc_owners',
+        mentions: 'nc_mentions'
     };
 
     // ---- storage
@@ -869,6 +870,42 @@
         if (end && by.size !== total) warn(ctx, t, 'Steam says ' + total + ' comments but ' + by.size + ' were recognised');
     }
 
+    // ---- mentions in Steam threads you follow
+    // New comments (after `since`) naming you in others' threads; Steam keeps one notification per comment, text cut at 128.
+    function mentionsIn(list, since) {
+        const out = [];
+        let top = since;
+        for (const n of list) {
+            if (n.notification_type !== 3 || !(n.timestamp > since)) continue;
+            top = Math.max(top, n.timestamp);
+            let b;
+            try { b = JSON.parse(n.body_data); } catch (_) { continue; }
+            if (!b || b.owner_steam_id === MY_STEAM_ID || !/vita/i.test(b.text || '')) continue;
+            let j = b.json_data || {};
+            if (typeof j === 'string') try { j = JSON.parse(j); } catch (_) { j = {}; }
+            out.push({
+                k: 'mention/' + n.notification_id, mod: squash(j.title || b.title) || 'Steam thread', tab: 'Mention', who: '', text: snip(b.text),
+                url: b.type === '5' ? STEAM + '/sharedfiles/filedetails/?id=' + b.forum_id : STEAM + '/profiles/' + MY_STEAM_ID + '/notifications'
+            });
+        }
+        return { alerts: out, top };
+    }
+
+    // Reads the notifications page; the first read only sets the starting point.
+    async function readMentions(ctx) {
+        const doc = (await send(ctx, { url: STEAM + '/profiles/' + MY_STEAM_ID + '/notifications' })).doc;
+        const cfg = doc.querySelector('#application_config');
+        let list;
+        try { list = JSON.parse(cfg.getAttribute('data-notifications')).notifications; } catch (_) { list = null; }
+        if (!Array.isArray(list)) throw new Error('notifications not found (layout changed?)');
+        keepLock(ctx.gen);
+        const since = get(K.mentions, null);
+        const got = mentionsIn(list, since == null ? 0 : since);
+        if (since != null && got.alerts.length) addAlerts(got.alerts);
+        put(K.mentions, got.top);
+        say(ctx, 'Steam mentions: ' + (since == null ? 'first check, starting from now' : got.alerts.length + ' new'));
+    }
+
     // ---- Cloudflare
     const cfFresh = () => { const c = get(K.cf); return !!c && Date.now() - c.beat < BEAT_MS; };
     const cfCooling = () => { const c = get(K.cf); return !!c && (cfFresh() || Date.now() < c.opened + HOUR); };
@@ -921,6 +958,15 @@
             ctx.bugs = run.bugs || {};
             const saveRun = () => { keepLock(ctx.gen); run.bugs = ctx.bugs; run.lines = ctx.lines; put(K.run, run); };
             saveRun();
+
+            if (!run.noted) {
+                try { await readMentions(ctx); } catch (e) {
+                    if (e instanceof Aborted || e instanceof SignedOut) throw e;
+                    say(ctx, '⚠ Steam mentions: could not be read (' + e.message + ')');
+                }
+                run.noted = true;
+                saveRun();
+            }
 
             const order = run.todo.slice();
             if (opts.live) order.sort((a, b) => matchesHere(b) - matchesHere(a));
@@ -1184,7 +1230,7 @@
     function resetState() {
         if (!confirm('Comment Alert: forget all seen comments and alerts? The mod list is kept. The next check takes every existing comment as seen.')) return;
         put(K.gen, get(K.gen, 0) + 1);
-        for (const k of ['seen', 'deep', 'alerts', 'lastOk', 'lastTry', 'failUntil', 'lock', 'run', 'cf', 'names', 'owners', 'report']) del(K[k]);
+        for (const k of ['seen', 'deep', 'alerts', 'lastOk', 'lastTry', 'failUntil', 'lock', 'run', 'cf', 'names', 'owners', 'report', 'mentions']) del(K[k]);
         render();
         toast('Saved state cleared');
     }
